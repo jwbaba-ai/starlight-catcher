@@ -1,0 +1,546 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Starlight Catcher</title>
+<!--
+  YouTube Playables build note:
+  For the Playables submission bundle, insert the official SDK script tag
+  HERE, before any game code:
+  <script src="https://www.youtube.com/game_api/v1"></script>
+  The public demo intentionally does NOT load it, so it runs standalone.
+  The game code below detects window.ytgame and uses it when present.
+-->
+<style>
+  * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
+  html, body { width:100%; height:100%; overflow:hidden; background:#0b1026;
+    font-family:"Segoe UI", system-ui, -apple-system, Roboto, Helvetica, Arial, sans-serif;
+    touch-action:none; user-select:none; -webkit-user-select:none; }
+  #game { position:fixed; inset:0; display:block; }
+  #muteBtn { position:fixed; top:calc(10px + env(safe-area-inset-top)); right:12px; z-index:5;
+    width:44px; height:44px; border-radius:50%; border:2px solid rgba(255,255,255,.35);
+    background:rgba(20,26,54,.55); color:#fff; font-size:19px; cursor:pointer; line-height:1; }
+  #muteBtn:focus-visible { outline:3px solid #ffd76a; outline-offset:2px; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<button id="muteBtn" aria-label="Toggle sound">&#128266;</button>
+<script>
+"use strict";
+/* Starlight Catcher — original casual mini-game.
+   Catch falling stars in your lantern. Dodge dark meteors.
+   60 seconds. Combos multiply your score. */
+
+/* ---------- Playables SDK abstraction ---------- */
+const Platform = (() => {
+  const yt = (typeof window !== "undefined" && window.ytgame) ? window.ytgame : null;
+  let audioEnabled = true;
+  const audioListeners = [], pauseListeners = [], resumeListeners = [];
+  let loadPromise = null;
+  if (yt) {
+    try {
+      if (yt.system && typeof yt.system.isAudioEnabled === "boolean")
+        audioEnabled = yt.system.isAudioEnabled;
+      if (yt.system && yt.system.onAudioEnabledChange)
+        yt.system.onAudioEnabledChange(on => { audioEnabled = !!on; audioListeners.forEach(f => f(audioEnabled)); });
+      if (yt.system && yt.system.onPause)
+        yt.system.onPause(() => pauseListeners.forEach(f => f()));
+      if (yt.system && yt.system.onResume)
+        yt.system.onResume(() => resumeListeners.forEach(f => f()));
+    } catch (e) {}
+  } else {
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) pauseListeners.forEach(f => f());
+      else resumeListeners.forEach(f => f());
+    });
+  }
+  return {
+    inPlayables: !!yt,
+    firstFrameReady() { try { yt && yt.game && yt.game.firstFrameReady(); } catch (e) {} },
+    gameReady()       { try { yt && yt.game && yt.game.gameReady(); } catch (e) {} },
+    language() {
+      try { if (yt && yt.system && yt.system.getLanguage) return yt.system.getLanguage(); } catch (e) {}
+      return navigator.language || "en";
+    },
+    isAudioEnabled: () => audioEnabled,
+    onAudioEnabledChange: f => audioListeners.push(f),
+    onPause:  f => pauseListeners.push(f),
+    onResume: f => resumeListeners.push(f),
+    loadBest() {
+      if (!loadPromise) {
+        loadPromise = (async () => {
+          if (yt && yt.game && yt.game.loadData) {
+            try {
+              const raw = await yt.game.loadData();
+              const data = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {});
+              return Number(data.best) || 0;
+            } catch (e) { return 0; }
+          }
+          try { return Number(localStorage.getItem("starlightCatcherBest")) || 0; }
+          catch (e) { return 0; }
+        })();
+      }
+      return loadPromise;
+    },
+    async saveBest(best) {
+      await this.loadBest();
+      if (yt && yt.game && yt.game.saveData) {
+        try { await yt.game.saveData(JSON.stringify({ best })); } catch (e) {}
+      } else {
+        try { localStorage.setItem("starlightCatcherBest", String(best)); } catch (e) {}
+      }
+    }
+  };
+})();
+
+/* ---------- Canvas ---------- */
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+let W = 0, H = 0, DPR = 1, unit = 1;
+function resize() {
+  DPR = Math.min(window.devicePixelRatio || 1, 2);
+  W = window.innerWidth; H = window.innerHeight;
+  canvas.width = Math.round(W * DPR); canvas.height = Math.round(H * DPR);
+  canvas.style.width = W + "px"; canvas.style.height = H + "px";
+  unit = Math.max(0.55, Math.min(W, H) / 520);
+  buildBackdrop();
+}
+window.addEventListener("resize", resize);
+
+/* ---------- Audio (generated, no files) ---------- */
+const Sound = (() => {
+  let ac = null, master = null, muted = false;
+  function ensure() {
+    if (ac) { if (ac.state === "suspended") ac.resume(); return true; }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return false;
+    ac = new AC();
+    master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
+    return true;
+  }
+  function tone(freq, dur, type, vol, slideTo, delay) {
+    if (muted || !Platform.isAudioEnabled() || !ensure()) return;
+    const t = ac.currentTime + (delay || 0);
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type || "sine"; o.frequency.setValueAtTime(freq, t);
+    if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, t + dur);
+    g.gain.setValueAtTime(vol || 0.25, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  return {
+    unlock: ensure,
+    setMuted(m) { muted = m; },
+    isMuted: () => muted,
+    catchStar(combo) { const base = 660 * Math.pow(1.059, Math.min(combo, 12));
+      tone(base, 0.16, "sine", 0.28); tone(base * 1.5, 0.22, "sine", 0.18, null, 0.05); },
+    catchGold() { [880, 1174, 1568].forEach((f, i) => tone(f, 0.25, "triangle", 0.25, null, i * 0.06)); },
+    hitMeteor() { tone(160, 0.35, "sawtooth", 0.22, 55); tone(90, 0.4, "square", 0.12, 40, 0.02); },
+    miss() { tone(320, 0.18, "sine", 0.10, 180); },
+    countTick(final) { tone(final ? 1046 : 587, final ? 0.4 : 0.15, "triangle", 0.25); },
+    gameOver(newBest) { [523, 659, 784, newBest ? 1046 : 659].forEach((f, i) =>
+      tone(f, 0.32, "triangle", 0.24, null, i * 0.13)); },
+    click() { tone(740, 0.08, "triangle", 0.18); }
+  };
+})();
+const muteBtn = document.getElementById("muteBtn");
+function refreshMuteBtn() {
+  const off = Sound.isMuted() || !Platform.isAudioEnabled();
+  muteBtn.innerHTML = off ? "&#128263;" : "&#128266;";
+}
+muteBtn.addEventListener("click", e => {
+  e.stopPropagation();
+  Sound.setMuted(!Sound.isMuted()); refreshMuteBtn();
+  if (!Sound.isMuted()) Sound.click();
+});
+Platform.onAudioEnabledChange(refreshMuteBtn);
+
+/* ---------- State ---------- */
+const GAME_SECONDS = 60;
+const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3 };
+let state = State.TITLE;
+let score = 0, best = 0, combo = 0, bestCombo = 0, caught = 0;
+let timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, shake = 0, flash = 0;
+let lastWholeSecond = GAME_SECONDS;
+let items = [], particles = [], floaters = [], bgStars = [], hills = [];
+const lantern = { x: 0.5, tx: 0.5, tilt: 0, glow: 0 };
+const keys = { left: false, right: false };
+let pointerActive = false;
+
+function buildBackdrop() {
+  bgStars = [];
+  const n = Math.round((W * H) / 9000);
+  for (let i = 0; i < n; i++)
+    bgStars.push({ x: Math.random(), y: Math.random() * 0.85,
+      r: 0.6 + Math.random() * 1.6, tw: Math.random() * Math.PI * 2 });
+  hills = [];
+  for (let layer = 0; layer < 2; layer++) {
+    const pts = [], base = layer === 0 ? 0.86 : 0.93, amp = layer === 0 ? 0.05 : 0.035;
+    for (let i = 0; i <= 24; i++)
+      pts.push(base - Math.abs(Math.sin(i * 0.7 + layer * 2.1)) * amp - Math.random() * 0.012);
+    hills.push(pts);
+  }
+}
+function resetGame() {
+  score = 0; combo = 0; bestCombo = 0; caught = 0;
+  timeLeft = GAME_SECONDS; elapsed = 0; spawnTimer = 0.35;
+  shake = 0; flash = 0; lastWholeSecond = GAME_SECONDS;
+  items = []; particles = []; floaters = [];
+  lantern.x = 0.5; lantern.tx = 0.5; lantern.tilt = 0; lantern.glow = 0;
+}
+function startGame() { Sound.unlock(); Sound.click(); resetGame(); state = State.PLAYING; }
+function endGame() {
+  state = State.OVER;
+  const newBest = score > best;
+  if (newBest) { best = score; Platform.saveBest(best); }
+  Sound.gameOver(newBest);
+  burst(lantern.x * W, H * 0.82, 42, "#ffd76a");
+}
+function spawnItem() {
+  const t = elapsed / GAME_SECONDS;
+  const meteorChance = 0.10 + t * 0.16;
+  const roll = Math.random();
+  const type = roll < meteorChance ? "meteor" : (roll < meteorChance + 0.07 ? "gold" : "star");
+  items.push({
+    type, x: 0.05 + Math.random() * 0.90, y: -0.05,
+    vy: (0.16 + t * 0.20) * (0.85 + Math.random() * 0.4),
+    sway: Math.random() * Math.PI * 2,
+    swayAmp: type === "meteor" ? 0.004 : 0.012 + Math.random() * 0.014,
+    rot: Math.random() * Math.PI * 2, vr: (Math.random() - 0.5) * 2.4,
+    r: (type === "meteor" ? 21 : type === "gold" ? 17 : 15) * unit
+  });
+}
+function burst(x, y, count, color) {
+  for (let i = 0; i < count; i++) {
+    const a = Math.random() * Math.PI * 2, sp = (40 + Math.random() * 190) * unit;
+    particles.push({ x, y, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp - 60 * unit,
+      life: 0.55 + Math.random() * 0.5, age: 0, r: (1.6 + Math.random() * 2.6) * unit, color });
+  }
+}
+function floater(x, y, text, color, size) {
+  floaters.push({ x, y, text, color, size: (size || 22) * unit, age: 0, life: 0.95 });
+}
+
+/* ---------- Update ---------- */
+function update(dt) {
+  if (keys.left)  lantern.tx -= 1.15 * dt;
+  if (keys.right) lantern.tx += 1.15 * dt;
+  lantern.tx = Math.max(0.04, Math.min(0.96, lantern.tx));
+  const prevX = lantern.x;
+  lantern.x += (lantern.tx - lantern.x) * Math.min(1, dt * 14);
+  lantern.tilt += (((lantern.x - prevX) / Math.max(dt, 0.001)) * 0.10 - lantern.tilt) * Math.min(1, dt * 8);
+  lantern.tilt = Math.max(-0.35, Math.min(0.35, lantern.tilt));
+  lantern.glow = Math.max(0, lantern.glow - dt * 2.2);
+  shake = Math.max(0, shake - dt * 26);
+  flash = Math.max(0, flash - dt * 2.6);
+  for (const p of particles) { p.age += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vy += 320 * unit * dt; }
+  particles = particles.filter(p => p.age < p.life);
+  for (const f of floaters) { f.age += dt; f.y -= 46 * unit * dt; }
+  floaters = floaters.filter(f => f.age < f.life);
+  if (state !== State.PLAYING) return;
+
+  elapsed += dt; timeLeft = Math.max(0, GAME_SECONDS - elapsed);
+  const whole = Math.ceil(timeLeft);
+  if (whole !== lastWholeSecond) {
+    lastWholeSecond = whole;
+    if (whole <= 3 && whole > 0) Sound.countTick(false);
+  }
+  if (timeLeft <= 0) { endGame(); return; }
+
+  const t = elapsed / GAME_SECONDS;
+  spawnTimer -= dt;
+  if (spawnTimer <= 0) {
+    spawnItem();
+    if (t > 0.55 && Math.random() < 0.35) spawnItem();
+    spawnTimer = 0.85 - t * 0.42;
+  }
+  const catchY = H * 0.82, catchHalf = 52 * unit, lx = lantern.x * W;
+  for (const it of items) {
+    it.y += it.vy * dt; it.sway += dt * 2.2; it.rot += it.vr * dt;
+    const ix = (it.x + Math.sin(it.sway) * it.swayAmp) * W, iy = it.y * H;
+    if (!it.done && iy > catchY - 14 * unit && iy < catchY + 30 * unit && Math.abs(ix - lx) < catchHalf) {
+      it.done = true;
+      if (it.type === "meteor") {
+        combo = 0; shake = 9; flash = 0.55;
+        score = Math.max(0, score - 30);
+        burst(ix, iy, 26, "#8b93b8");
+        floater(ix, iy - 26 * unit, "-30", "#ff8f8f", 24);
+        Sound.hitMeteor();
+      } else {
+        combo++; bestCombo = Math.max(bestCombo, combo); caught++;
+        const mult = 1 + Math.floor(combo / 5);
+        const gained = (it.type === "gold" ? 50 : 10) * mult;
+        score += gained; lantern.glow = 1;
+        burst(ix, iy, it.type === "gold" ? 30 : 16, it.type === "gold" ? "#ffe9a3" : "#ffd76a");
+        floater(ix, iy - 26 * unit, "+" + gained + (mult > 1 ? "  x" + mult : ""),
+                it.type === "gold" ? "#ffe9a3" : "#ffffff", it.type === "gold" ? 27 : 22);
+        if (combo % 5 === 0) floater(lx, catchY - 86 * unit, "COMBO " + combo + "!", "#ffd76a", 30);
+        if (it.type === "gold") Sound.catchGold(); else Sound.catchStar(combo);
+      }
+    } else if (!it.done && iy > H + 40) {
+      it.done = true;
+      if (it.type !== "meteor" && combo > 0) {
+        combo = 0; Sound.miss();
+        floater(ix, H * 0.94, "combo lost", "rgba(255,255,255,.65)", 17);
+      }
+    }
+  }
+  items = items.filter(it => !it.done);
+}
+
+/* ---------- Drawing ---------- */
+function drawStarShape(x, y, r, rot, fill, glowColor) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  if (glowColor) { ctx.shadowColor = glowColor; ctx.shadowBlur = 18 * unit; }
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    const px = Math.cos(a) * rad, py = Math.sin(a) * rad;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.closePath(); ctx.fillStyle = fill; ctx.fill();
+  ctx.restore();
+}
+function drawMeteor(x, y, r, rot) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+  const tail = ctx.createLinearGradient(0, -r * 3.2, 0, 0);
+  tail.addColorStop(0, "rgba(255,120,60,0)");
+  tail.addColorStop(1, "rgba(255,140,70,.55)");
+  ctx.fillStyle = tail;
+  ctx.beginPath();
+  ctx.moveTo(-r * 0.55, -r * 0.4); ctx.lineTo(0, -r * 3.2); ctx.lineTo(r * 0.55, -r * 0.4);
+  ctx.closePath(); ctx.fill();
+  ctx.beginPath();
+  for (let i = 0; i < 9; i++) {
+    const a = (i / 9) * Math.PI * 2;
+    const rad = r * (0.82 + 0.18 * Math.sin(i * 12.9898));
+    const px = Math.cos(a) * rad, py = Math.sin(a) * rad;
+    i === 0 ? ctx.moveTo(px, py) : ctx.lineTo(px, py);
+  }
+  ctx.closePath();
+  ctx.fillStyle = "#4a4f6e"; ctx.fill();
+  ctx.strokeStyle = "rgba(255,150,90,.8)"; ctx.lineWidth = 2 * unit; ctx.stroke();
+  ctx.fillStyle = "rgba(255,170,100,.9)";
+  ctx.beginPath(); ctx.arc(-r * 0.3, -r * 0.2, r * 0.16, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.arc(r * 0.35, r * 0.3, r * 0.12, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+function drawLantern(now) {
+  const x = lantern.x * W, y = H * 0.82 + Math.sin(now / 480) * 4 * unit;
+  ctx.save(); ctx.translate(x, y); ctx.rotate(lantern.tilt);
+  const glowR = (86 + lantern.glow * 70 + Math.sin(now / 300) * 6) * unit;
+  const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, glowR);
+  halo.addColorStop(0, "rgba(255,214,110," + (0.42 + lantern.glow * 0.35) + ")");
+  halo.addColorStop(1, "rgba(255,214,110,0)");
+  ctx.fillStyle = halo;
+  ctx.beginPath(); ctx.arc(0, 0, glowR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#c9a45c"; ctx.lineWidth = 3.4 * unit;
+  ctx.beginPath(); ctx.arc(0, -34 * unit, 15 * unit, Math.PI, 0); ctx.stroke();
+  ctx.fillStyle = "#8a6a34";
+  ctx.beginPath();
+  ctx.moveTo(-30 * unit, -22 * unit); ctx.lineTo(30 * unit, -22 * unit);
+  ctx.lineTo(20 * unit, -36 * unit); ctx.lineTo(-20 * unit, -36 * unit);
+  ctx.closePath(); ctx.fill();
+  const glass = ctx.createLinearGradient(0, -22 * unit, 0, 34 * unit);
+  glass.addColorStop(0, "#fff3c4"); glass.addColorStop(0.55, "#ffd76a"); glass.addColorStop(1, "#f2a541");
+  ctx.fillStyle = glass;
+  ctx.beginPath();
+  ctx.moveTo(-30 * unit, -22 * unit); ctx.lineTo(30 * unit, -22 * unit);
+  ctx.quadraticCurveTo(40 * unit, 6 * unit, 27 * unit, 32 * unit);
+  ctx.lineTo(-27 * unit, 32 * unit);
+  ctx.quadraticCurveTo(-40 * unit, 6 * unit, -30 * unit, -22 * unit);
+  ctx.closePath(); ctx.fill();
+  drawStarShape(0, 4 * unit, (13 + Math.sin(now / 160) * 1.6) * unit,
+                Math.sin(now / 700) * 0.25, "#fffbe8", "#ffdf8a");
+  ctx.strokeStyle = "rgba(122,90,40,.85)"; ctx.lineWidth = 3 * unit;
+  for (const rx of [-30, -15, 0, 15, 30]) {
+    ctx.beginPath(); ctx.moveTo(rx * unit, -22 * unit);
+    ctx.quadraticCurveTo(rx * 1.28 * unit, 6 * unit, rx * 0.9 * unit, 32 * unit); ctx.stroke();
+  }
+  ctx.fillStyle = "#8a6a34";
+  ctx.fillRect(-29 * unit, 32 * unit, 58 * unit, 9 * unit);
+  ctx.restore();
+}
+function drawBackdrop(now) {
+  const sky = ctx.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, "#0b1026"); sky.addColorStop(0.55, "#1b2450"); sky.addColorStop(1, "#2c2a5e");
+  ctx.fillStyle = sky; ctx.fillRect(0, 0, W, H);
+  for (const s of bgStars) {
+    const a = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(now / 700 + s.tw));
+    ctx.fillStyle = "rgba(255,255,255," + a.toFixed(3) + ")";
+    ctx.beginPath(); ctx.arc(s.x * W, s.y * H, s.r * unit, 0, Math.PI * 2); ctx.fill();
+  }
+  const mx = W * 0.86, my = H * 0.14, mr = 30 * unit;
+  ctx.save();
+  ctx.shadowColor = "rgba(255,240,190,.8)"; ctx.shadowBlur = 26 * unit;
+  ctx.fillStyle = "#fdf3cf";
+  ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fill();
+  ctx.shadowBlur = 0; ctx.fillStyle = "#141b40";
+  ctx.beginPath(); ctx.arc(mx + mr * 0.45, my - mr * 0.28, mr * 0.86, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+  const colors = ["#1a2150", "#12173c"];
+  hills.forEach((pts, layer) => {
+    ctx.fillStyle = colors[layer];
+    ctx.beginPath(); ctx.moveTo(0, H);
+    pts.forEach((py, i) => ctx.lineTo((i / (pts.length - 1)) * W, py * H));
+    ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
+  });
+}
+function text(str, x, y, size, color, weight) {
+  ctx.font = (weight || 700) + " " + Math.round(size * unit) + "px 'Segoe UI', system-ui, sans-serif";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillStyle = color; ctx.fillText(str, x, y);
+}
+function pillButton(label, cx, cy, w, h, now) {
+  const s = 1 + Math.sin(now / 320) * 0.035;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(s, s);
+  const g = ctx.createLinearGradient(0, -h / 2, 0, h / 2);
+  g.addColorStop(0, "#ffe29a"); g.addColorStop(1, "#f5b942");
+  ctx.fillStyle = g;
+  ctx.shadowColor = "rgba(245,185,66,.55)"; ctx.shadowBlur = 22 * unit;
+  const r = h / 2;
+  ctx.beginPath();
+  ctx.moveTo(-w / 2 + r, -h / 2); ctx.lineTo(w / 2 - r, -h / 2);
+  ctx.arc(w / 2 - r, 0, r, -Math.PI / 2, Math.PI / 2);
+  ctx.lineTo(-w / 2 + r, h / 2);
+  ctx.arc(-w / 2 + r, 0, r, Math.PI / 2, Math.PI * 1.5);
+  ctx.closePath(); ctx.fill();
+  ctx.shadowBlur = 0;
+  text(label, 0, 1 * unit, 27, "#4a3205", 800);
+  ctx.restore();
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
+let playButton = null, againButton = null;
+
+function draw(now) {
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  if (shake > 0.2)
+    ctx.translate((Math.random() - 0.5) * shake * unit, (Math.random() - 0.5) * shake * unit);
+  drawBackdrop(now);
+  for (const it of items) {
+    const ix = (it.x + Math.sin(it.sway) * it.swayAmp) * W, iy = it.y * H;
+    if (it.type === "meteor") drawMeteor(ix, iy, it.r, it.rot);
+    else if (it.type === "gold") drawStarShape(ix, iy, it.r, it.rot, "#ffe9a3", "#ffcf4d");
+    else drawStarShape(ix, iy, it.r, it.rot, "#ffd76a", "#ffb52e");
+  }
+  drawLantern(now);
+  for (const p of particles) {
+    ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
+    ctx.fillStyle = p.color;
+    ctx.beginPath(); ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2); ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+  for (const f of floaters) {
+    ctx.globalAlpha = Math.max(0, 1 - f.age / f.life);
+    ctx.font = "800 " + Math.round(f.size) + "px 'Segoe UI', system-ui, sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillStyle = f.color; ctx.fillText(f.text, f.x, f.y);
+  }
+  ctx.globalAlpha = 1;
+  if (flash > 0) { ctx.fillStyle = "rgba(255,90,70," + (flash * 0.35) + ")"; ctx.fillRect(0, 0, W, H); }
+
+  const cx = W / 2;
+  if (state === State.TITLE) {
+    drawStarShape(cx, H * 0.20, 34 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
+    text("STARLIGHT", cx, H * 0.32, 54, "#ffffff", 900);
+    text("CATCHER", cx, H * 0.32 + 56 * unit, 54, "#ffd76a", 900);
+    text("Move the lantern. Catch stars. Dodge meteors.", cx, H * 0.52, 21, "rgba(255,255,255,.88)", 600);
+    text("60 seconds  ·  combos multiply your score", cx, H * 0.52 + 32 * unit, 18, "rgba(255,255,255,.62)", 600);
+    if (best > 0) text("Best  " + best, cx, H * 0.52 + 66 * unit, 20, "#ffe9a3", 800);
+    playButton = pillButton("PLAY", cx, H * 0.70, 210 * unit, 64 * unit, now);
+    text("Drag, move mouse, or use arrow keys", cx, H * 0.80, 16, "rgba(255,255,255,.5)", 600);
+  } else if (state === State.PLAYING || state === State.PAUSED) {
+    text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
+    if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) + "  (" + combo + ")",
+                         cx, 94 * unit, 19, "#ffd76a", 800);
+    const bw = Math.min(W * 0.62, 460 * unit), bx = cx - bw / 2, by = 118 * unit;
+    ctx.fillStyle = "rgba(255,255,255,.18)";
+    ctx.beginPath(); ctx.roundRect(bx, by, bw, 9 * unit, 5 * unit); ctx.fill();
+    const frac = timeLeft / GAME_SECONDS;
+    ctx.fillStyle = timeLeft <= 5 ? "#ff8f8f" : "#ffd76a";
+    if (frac > 0) { ctx.beginPath();
+      ctx.roundRect(bx, by, Math.max(9 * unit, bw * frac), 9 * unit, 5 * unit); ctx.fill(); }
+    text(Math.ceil(timeLeft) + "s", cx, by + 26 * unit, 17, "rgba(255,255,255,.75)", 700);
+    if (state === State.PAUSED) {
+      ctx.fillStyle = "rgba(8,10,28,.55)"; ctx.fillRect(0, 0, W, H);
+      text("PAUSED", cx, H * 0.46, 44, "#ffffff", 900);
+      text("Tap or press Space to resume", cx, H * 0.46 + 46 * unit, 18, "rgba(255,255,255,.75)", 600);
+    }
+  } else if (state === State.OVER) {
+    ctx.fillStyle = "rgba(8,10,28,.45)"; ctx.fillRect(0, 0, W, H);
+    text("TIME UP!", cx, H * 0.26, 46, "#ffffff", 900);
+    text(String(score), cx, H * 0.38, 76, "#ffd76a", 900);
+    if (score >= best && score > 0) text("NEW BEST!", cx, H * 0.38 + 58 * unit, 24, "#ffe9a3", 900);
+    else text("Best  " + best, cx, H * 0.38 + 58 * unit, 21, "rgba(255,255,255,.8)", 700);
+    text("Stars caught  " + caught + "    ·    Best combo  " + bestCombo,
+         cx, H * 0.56, 19, "rgba(255,255,255,.85)", 600);
+    againButton = pillButton("PLAY AGAIN", cx, H * 0.68, 250 * unit, 64 * unit, now);
+  }
+}
+
+/* ---------- Input ---------- */
+function pointerToLantern(clientX) { lantern.tx = Math.max(0.04, Math.min(0.96, clientX / W)); }
+function hitButton(btn, x, y) {
+  return btn && x >= btn.x - 14 && x <= btn.x + btn.w + 14 && y >= btn.y - 14 && y <= btn.y + btn.h + 14;
+}
+function press(x, y) {
+  Sound.unlock();
+  if (state === State.TITLE) { if (hitButton(playButton, x, y)) startGame(); }
+  else if (state === State.OVER) { if (hitButton(againButton, x, y)) startGame(); }
+  else if (state === State.PAUSED) { state = State.PLAYING; }
+  else pointerToLantern(x);
+}
+canvas.addEventListener("pointerdown", e => { pointerActive = true; press(e.clientX, e.clientY); });
+canvas.addEventListener("pointermove", e => {
+  if (state === State.PLAYING && (pointerActive || e.pointerType === "mouse"))
+    pointerToLantern(e.clientX);
+});
+window.addEventListener("pointerup", () => { pointerActive = false; });
+window.addEventListener("pointercancel", () => { pointerActive = false; });
+window.addEventListener("keydown", e => {
+  if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") { keys.left = true; e.preventDefault(); }
+  else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") { keys.right = true; e.preventDefault(); }
+  else if (e.key === " " || e.key === "Enter") {
+    e.preventDefault();
+    if (state === State.TITLE || state === State.OVER) startGame();
+    else if (state === State.PAUSED) state = State.PLAYING;
+    else if (state === State.PLAYING) state = State.PAUSED;
+  } else if (e.key === "m" || e.key === "M") {
+    Sound.setMuted(!Sound.isMuted()); refreshMuteBtn();
+  }
+});
+window.addEventListener("keyup", e => {
+  if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = false;
+  if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = false;
+});
+
+/* ---------- Pause / resume ---------- */
+let pausedByPlatform = false;
+Platform.onPause(() => {
+  if (state === State.PLAYING) { state = State.PAUSED; pausedByPlatform = true; }
+});
+Platform.onResume(() => {
+  if (state === State.PAUSED && pausedByPlatform) { state = State.PLAYING; pausedByPlatform = false; }
+});
+
+/* ---------- Main loop ---------- */
+let lastTs = 0, firstFrameSent = false, gameReadySent = false;
+function frame(ts) {
+  const dt = Math.min(0.05, lastTs ? (ts - lastTs) / 1000 : 0.016);
+  lastTs = ts;
+  update(dt);
+  draw(ts);
+  if (!firstFrameSent) { firstFrameSent = true; Platform.firstFrameReady(); }
+  if (!gameReadySent) { gameReadySent = true; Platform.gameReady(); }
+  requestAnimationFrame(frame);
+}
+resize();
+refreshMuteBtn();
+Platform.loadBest().then(v => { best = v || 0; });
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
