@@ -62,3 +62,11 @@ Works in portrait and landscape; the canvas fills the viewport with no scrolling
 - Judgments: in place on the beat = PERFECT (+20), sliding in within ±140 ms = GREAT (+10), within ±250 ms = GOOD; later = MISS (combo lost). Meteors still cost −30 if caught. Judgment counts shown on the game-over screen.
 - Pause (Space / platform onPause) suspends the AudioContext, freezing music, chart, and judgments in sync. Mute / platform audio-off silences via master gain while timing continues.
 - Best scores stored separately per mode through the Platform abstraction (`{classic, rhythm}`; legacy single best migrates to classic).
+
+## Rhythm song (2026-12-16)
+Rhythm mode plays "경로 재탐색" by YUSIMHI (`reroute.mp3`, 92 BPM):
+a 75-second excerpt starting at 52.30 s (bar line; first beat 0.12558 s),
+fading out over the last 3 seconds. Chart beats align to the 92 BPM grid.
+If the mp3 fails to load/decode, the synthesized 120 BPM track is the
+fallback (60 s session). For the Playables bundle, ship `reroute.mp3`
+alongside `index.html` in the ZIP (relative path).

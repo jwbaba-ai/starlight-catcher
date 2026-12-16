@@ -31,9 +31,11 @@
 "use strict";
 /* Starlight Catcher — original casual mini-game.
    Classic: catch falling stars in your lantern, dodge dark meteors.
-   Rhythm:  stars land on the beat of a synthesized backing track;
-            arrive on time for PERFECT / GREAT / GOOD judgments.
-   60 seconds. Combos multiply your score. */
+   Rhythm:  stars land on the beat of "경로 재탐색" by YUSIMHI
+            (92 BPM, 75 s excerpt); arrive on time for
+            PERFECT / GREAT / GOOD judgments. A synthesized track
+            is the fallback if the song file cannot load.
+   Classic is 60 seconds. Combos multiply your score. */
 
 /* ---------- Playables SDK abstraction ---------- */
 const Platform = (() => {
@@ -194,7 +196,16 @@ Platform.onAudioEnabledChange(() => { Sound.refreshGain(); refreshMuteBtn(); });
    Swap this module for a licensed YUSIMHI track later: keep BPM and
    startTime semantics and the chart/judgment code stays valid. */
 const Music = (() => {
-  const BPM = 120, BEAT = 60 / BPM, STEP = BEAT / 4; /* 16th notes */
+  /* Real song (rhythm mode): 75 s excerpt starting on a bar line at
+     52.30 s (first beat 0.12558 s + 20 bars at 92 BPM), chosen from
+     per-section loudness: the 50-125 s stretch is the strongest.
+     Beat 0 of the chart = excerpt start, on the song's beat grid. */
+  const SONG = { title: "♪ 경로 재탐색 — YUSIMHI", bpm: 92,
+                 firstBeat: 0.12558, excerptStart: 0.12558 + 20 * 4 * 60 / 92,
+                 excerptSeconds: 75, src: "reroute.mp3" };
+  let bpm = 120; /* synth fallback tempo; song sets 92 */
+  const beatLen = () => 60 / bpm;
+  const STEP = () => beatLen() / 4; /* 16th notes (synth) */
   const CHORDS = [ /* [bassRoot, chord tones...] per bar */
     [55.00, 220.00, 261.63, 329.63, 440.00],   /* Am */
     [43.65, 174.61, 220.00, 261.63, 349.23],   /* F  */
@@ -244,44 +255,85 @@ const Music = (() => {
     else if (s16 % 2 === 1) hat(ac, out, t, 0.05);
     if (s16 % 2 === 0) { /* bass 8ths: root, root, octave, fifth-ish */
       const seq = [1, 1, 2, 1, 1, 1, 2, 1.5];
-      note(ac, out, t, chord[0] * 2 * seq[s16 / 2], STEP * 1.8, "triangle", 0.30);
+      note(ac, out, t, chord[0] * 2 * seq[s16 / 2], STEP() * 1.8, "triangle", 0.30);
     }
     const arpSeq = [1, 2, 3, 4, 3, 2, 3, 4, 1, 2, 3, 4, 3, 4, 2, 3];
-    note(ac, out, t, chord[arpSeq[s16]] * 2, STEP * 1.6, "sine", 0.075);
+    note(ac, out, t, chord[arpSeq[s16]] * 2, STEP() * 1.6, "sine", 0.075);
     if (s16 === 0) /* soft pad under the bar */
       for (let i = 1; i <= 3; i++)
-        note(ac, out, t, chord[i], BEAT * 4, "triangle", 0.045);
+        note(ac, out, t, chord[i], beatLen() * 4, "triangle", 0.045);
   }
   function scheduler() {
     const ac = Sound.context();
     if (!ac) return;
     while (nextStepTime < ac.currentTime + 0.12) {
       scheduleStep(nextStep, nextStepTime);
-      nextStep++; nextStepTime += STEP;
+      nextStep++; nextStepTime += STEP();
     }
   }
+  /* Song loading: fetch bytes immediately, decode on first rhythm start
+     (needs the unlocked AudioContext). Any failure -> synth fallback. */
+  let songBytes = null, songBuffer = null, songFailed = false, songSource = null, songSession = false;
+  const songFetch = (typeof fetch === "function")
+    ? fetch(SONG.src).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+        .then(b => { songBytes = b; }).catch(() => { songFailed = true; })
+    : Promise.resolve().then(() => { songFailed = true; });
+  async function loadSong() {
+    if (songBuffer || songFailed) return songBuffer;
+    await songFetch;
+    if (songFailed || !songBytes) { songFailed = true; return null; }
+    const ac = Sound.context();
+    if (!ac) { songFailed = true; return null; }
+    try { songBuffer = await ac.decodeAudioData(songBytes.slice(0)); }
+    catch (e) { songFailed = true; return null; }
+    return songBuffer;
+  }
   return {
-    BPM, BEAT,
-    start() {
+    get BPM() { return bpm; },
+    get BEAT() { return beatLen(); },
+    songTitle: SONG.title,
+    usingSong: () => songSession,
+    sessionSeconds: () => (songSession ? SONG.excerptSeconds : 60),
+    /* Async: resolves once music (song or synth fallback) is scheduled. */
+    async start() {
       const ac = Sound.context();
       if (!ac) return 0;
       this.stop();
+      const buffer = await loadSong();
       startTime = ac.currentTime + 0.15;
-      nextStep = 0; nextStepTime = startTime;
-      timer = setInterval(scheduler, 25);
-      scheduler();
+      if (buffer) {
+        bpm = SONG.bpm;
+        const src = ac.createBufferSource(); src.buffer = buffer;
+        const g = ac.createGain();
+        g.gain.setValueAtTime(1, startTime);
+        g.gain.setValueAtTime(1, startTime + SONG.excerptSeconds - 3);
+        g.gain.linearRampToValueAtTime(0.0001, startTime + SONG.excerptSeconds);
+        src.connect(g); g.connect(Sound.musicOut());
+        src.start(startTime, SONG.excerptStart, SONG.excerptSeconds + 0.1);
+        songSource = src; songSession = true;
+      } else {
+        bpm = 120; songSession = false;
+        nextStep = 0; nextStepTime = startTime;
+        timer = setInterval(scheduler, 25);
+        scheduler();
+      }
       return startTime;
     },
-    stop() { if (timer) { clearInterval(timer); timer = null; } },
-    playing: () => timer !== null,
-    /* Current position in beats on the audio clock (freezes when suspended). */
-    beatNow() { return (Sound.now() - startTime) / BEAT; }
+    stop() {
+      if (timer) { clearInterval(timer); timer = null; }
+      if (songSource) { try { songSource.stop(); } catch (e) {} songSource = null; }
+    },
+    playing: () => timer !== null || songSource !== null,
+    /* Current position in beats on the audio clock (freezes when suspended).
+       Beat 0 = song excerpt start / synth start. */
+    beatNow() { return (Sound.now() - startTime) / beatLen(); }
   };
 })();
 
 /* ---------- State ---------- */
-const GAME_SECONDS = 60;
-const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3 };
+const GAME_SECONDS = 60; /* classic + synth fallback; song rhythm is 75 s */
+function sessionSeconds() { return mode === "rhythm" ? Music.sessionSeconds() : GAME_SECONDS; }
+const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4 };
 let state = State.TITLE;
 let mode = "classic"; /* "classic" | "rhythm" */
 let bests = { classic: 0, rhythm: 0 };
@@ -316,19 +368,32 @@ function buildBackdrop() {
 }
 function resetGame() {
   score = 0; combo = 0; bestCombo = 0; caught = 0;
-  timeLeft = GAME_SECONDS; elapsed = 0; spawnTimer = 0.35;
-  shake = 0; flash = 0; lastWholeSecond = GAME_SECONDS;
+  timeLeft = sessionSeconds(); elapsed = 0; spawnTimer = 0.35;
+  shake = 0; flash = 0; lastWholeSecond = Math.ceil(timeLeft);
   items = []; particles = []; floaters = [];
   judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
   lastJudgment = null;
   lantern.x = 0.5; lantern.tx = 0.5; lantern.tilt = 0; lantern.glow = 0;
 }
-function startGame(m) {
+let startToken = 0;
+async function startGame(m) {
   mode = m || mode;
-  Sound.unlock(); Sound.click(); resetGame();
-  state = State.PLAYING;
-  if (mode === "rhythm") { chart = buildChart(); chartIdx = 0; Music.start(); }
-  else Music.stop();
+  Sound.unlock(); Sound.click();
+  const token = ++startToken;
+  if (mode === "rhythm") {
+    /* Loading overlay while the song decodes (first time only).
+       gameReady was already sent on the first frame: the title screen
+       is interactive, so its timing is unaffected by song loading. */
+    state = State.LOADING;
+    await Music.start();
+    if (token !== startToken) return; /* superseded / went to title */
+    resetGame(); /* session length now known (song 75 s / synth 60 s) */
+    chart = buildChart(); chartIdx = 0;
+    state = State.PLAYING;
+  } else {
+    Music.stop(); resetGame();
+    state = State.PLAYING;
+  }
 }
 function endGame() {
   state = State.OVER;
@@ -338,7 +403,7 @@ function endGame() {
   Sound.gameOver(newBest);
   burst(lantern.x * W, H * CATCH_Y_FRAC, 42, "#ffd76a");
 }
-function toTitle() { Music.stop(); Sound.resume(); state = State.TITLE; items = []; }
+function toTitle() { startToken++; Music.stop(); Sound.resume(); state = State.TITLE; items = []; }
 
 /* Classic spawner */
 function spawnItem() {
@@ -359,12 +424,12 @@ function spawnItem() {
    Reachability-limited x so consecutive notes are always catchable. */
 function buildChart() {
   const notes = [];
-  const totalBeats = GAME_SECONDS / Music.BEAT; /* 120 */
+  const totalBeats = sessionSeconds() / Music.BEAT;
   let prevX = 0.5, prevBeat = 4;
   for (let beat = 8; beat <= totalBeats - 4; beat += 0.5) {
     const t = beat / totalBeats;
     const onBeat = Number.isInteger(beat);
-    const density = onBeat ? 0.45 + t * 0.32 : (beat > 40 ? 0.05 + t * 0.16 : 0);
+    const density = onBeat ? 0.45 + t * 0.32 : (t > 0.33 ? 0.05 + t * 0.16 : 0);
     if (Math.random() > density) continue;
     const meteorChance = 0.10 + t * 0.14;
     const roll = Math.random();
@@ -490,9 +555,9 @@ function judgeKind(errSec) {
 function updateRhythm() {
   const beat = Music.beatNow();
   elapsed = Math.max(0, beat * Music.BEAT);
-  timeLeft = Math.max(0, GAME_SECONDS - elapsed);
+  timeLeft = Math.max(0, sessionSeconds() - elapsed);
   tickTimer();
-  if (beat >= GAME_SECONDS / Music.BEAT) { endGame(); return; }
+  if (beat >= sessionSeconds() / Music.BEAT) { endGame(); return; }
   /* Spawn notes FALL_BEATS before their target beat. */
   while (chartIdx < chart.length && chart[chartIdx].targetBeat - FALL_BEATS <= beat) {
     const n = chart[chartIdx++];
@@ -713,7 +778,11 @@ function draw(now) {
   if (flash > 0) { ctx.fillStyle = "rgba(255,90,70," + (flash * 0.35) + ")"; ctx.fillRect(0, 0, W, H); }
 
   const cx = W / 2;
-  if (state === State.TITLE) {
+  if (state === State.LOADING) {
+    drawStarShape(cx, H * 0.40, 30 * unit, Math.sin(now / 300) * 0.4, "#ffd76a", "#ffb52e");
+    text("Loading song…", cx, H * 0.40 + 64 * unit, 24, "#ffffff", 800);
+    text(Music.songTitle, cx, H * 0.40 + 98 * unit, 17, "#ffe9a3", 700);
+  } else if (state === State.TITLE) {
     drawStarShape(cx, H * 0.15, 34 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
     text("STARLIGHT", cx, H * 0.26, 54, "#ffffff", 900);
     text("CATCHER", cx, H * 0.26 + 56 * unit, 54, "#ffd76a", 900);
@@ -722,8 +791,9 @@ function draw(now) {
          cx, H * 0.42 + 34 * unit, 18, "#ffe9a3", 700);
     classicButton = pillButton("CLASSIC", cx, H * 0.58, 240 * unit, 58 * unit, now, mode === "classic");
     rhythmButton  = pillButton("RHYTHM ♪", cx, H * 0.58 + 76 * unit, 240 * unit, 58 * unit, now, mode === "rhythm");
-    text("Rhythm: be under the star exactly on the beat", cx, H * 0.58 + 128 * unit, 16, "rgba(255,255,255,.62)", 600);
-    text("Drag, move mouse, or use arrow keys", cx, H * 0.58 + 154 * unit, 16, "rgba(255,255,255,.5)", 600);
+    text(Music.songTitle, cx, H * 0.58 + 126 * unit, 17, "#ffe9a3", 700);
+    text("Rhythm: be under the star exactly on the beat", cx, H * 0.58 + 152 * unit, 16, "rgba(255,255,255,.62)", 600);
+    text("Drag, move mouse, or use arrow keys", cx, H * 0.58 + 178 * unit, 16, "rgba(255,255,255,.5)", 600);
   } else if (state === State.PLAYING || state === State.PAUSED) {
     text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
     if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) + "  (" + combo + ")",
@@ -731,7 +801,7 @@ function draw(now) {
     const bw = Math.min(W * 0.62, 460 * unit), bx = cx - bw / 2, by = 118 * unit;
     ctx.fillStyle = "rgba(255,255,255,.18)";
     ctx.beginPath(); ctx.roundRect(bx, by, bw, 9 * unit, 5 * unit); ctx.fill();
-    const frac = timeLeft / GAME_SECONDS;
+    const frac = timeLeft / sessionSeconds();
     ctx.fillStyle = timeLeft <= 5 ? "#ff8f8f" : "#ffd76a";
     if (frac > 0) { ctx.beginPath();
       ctx.roundRect(bx, by, Math.max(9 * unit, bw * frac), 9 * unit, 5 * unit); ctx.fill(); }
@@ -752,6 +822,8 @@ function draw(now) {
     ctx.fillStyle = "rgba(8,10,28,.45)"; ctx.fillRect(0, 0, W, H);
     text("TIME UP!", cx, H * 0.22, 46, "#ffffff", 900);
     text(mode === "rhythm" ? "RHYTHM MODE" : "CLASSIC MODE", cx, H * 0.22 + 40 * unit, 17, "rgba(255,255,255,.65)", 700);
+    if (mode === "rhythm" && Music.usingSong())
+      text(Music.songTitle, cx, H * 0.22 + 66 * unit, 16, "#ffe9a3", 700);
     text(String(score), cx, H * 0.36, 76, "#ffd76a", 900);
     if (score >= best() && score > 0) text("NEW BEST!", cx, H * 0.36 + 58 * unit, 24, "#ffe9a3", 900);
     else text("Best  " + best(), cx, H * 0.36 + 58 * unit, 21, "rgba(255,255,255,.8)", 700);
