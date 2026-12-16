@@ -81,3 +81,8 @@ alongside `index.html` in the ZIP (relative path).
 - Song select: data-driven SONGS list of 6 YUSIMHI upcoming tracks with
   release dates; only 경로 재탐색 playable until src/bpm/chart data is
   added per song (others locked "Coming soon").
+
+## Difficulty rebalance (2026-12-16)
+All tuning in the DIFFS table (density, windows, fallBeats, catchHalf, magnet, pairs, meteors).
+HARD: off-beats + late 16th bursts, windows 45/90/150ms, fall 2.5 beats, weaker magnet, more pairs/meteors (~209 notes/75s).
+NORMAL: occasional off-beats in second half (~104 notes). EASY unchanged (~53 notes).

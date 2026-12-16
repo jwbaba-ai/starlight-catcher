@@ -225,10 +225,26 @@ const SONGS = [
   { title: "안 바쁜 척하기가 제일 바빠", release: "2027-02-12" },
   { title: "손끝은 아직 붉어", release: "2027-02-26" }
 ];
+/* All difficulty tuning lives in this table.
+   Density ranges interpolate [start, end] over the song; offBeat/sixteenth
+   only appear after their *From fraction. Windows are seconds either side
+   of the beat; good doubles as the outer judgment window. */
 const DIFFS = {
-  easy:   { label: "EASY",   step: 2,   onBeat: [0.92, 0.98], offBeat: null },
-  normal: { label: "NORMAL", step: 1,   onBeat: [0.62, 0.88], offBeat: null },
-  hard:   { label: "HARD",   step: 0.5, onBeat: [0.70, 0.95], offBeat: [0.10, 0.38] }
+  easy:   { label: "EASY",   step: 2,    onBeat: [0.92, 0.98], offBeat: null,         offBeatFrom: 1,
+            sixteenth: null,        sixteenthFrom: 1,
+            windows: { perfect: 0.060, great: 0.140, good: 0.250 },
+            fallBeats: 4,   catchHalf: 64, magnetRange: 135, magnetRate: 7,
+            pairFrom: 0.45, pairChance: 0.14, meteor: [0.10, 0.24] },
+  normal: { label: "NORMAL", step: 0.5,  onBeat: [0.70, 0.92], offBeat: [0.00, 0.30], offBeatFrom: 0.5,
+            sixteenth: null,        sixteenthFrom: 1,
+            windows: { perfect: 0.060, great: 0.140, good: 0.250 },
+            fallBeats: 3.5, catchHalf: 64, magnetRange: 120, magnetRate: 6,
+            pairFrom: 0.40, pairChance: 0.18, meteor: [0.10, 0.20] },
+  hard:   { label: "HARD",   step: 0.25, onBeat: [0.85, 1.00], offBeat: [0.45, 0.75], offBeatFrom: 0,
+            sixteenth: [0.00, 0.45], sixteenthFrom: 0.55,
+            windows: { perfect: 0.045, great: 0.090, good: 0.150 },
+            fallBeats: 2.5, catchHalf: 56, magnetRange: 80,  magnetRate: 3.5,
+            pairFrom: 0.25, pairChance: 0.30, meteor: [0.12, 0.22] }
 };
 let selectedSong = 0, difficulty = "normal";
 const songPlayable = sg => !!sg.src;
@@ -393,8 +409,7 @@ const lantern = { x: 0.5, tx: 0.5, tilt: 0, glow: 0 };
 const keys = { left: false, right: false };
 let pointerActive = false;
 const CATCH_Y_FRAC = 0.82;
-const FALL_BEATS = 4;               /* stars fall for 4 beats (2 s at 120 BPM) */
-const JUDGE_WINDOW = 0.25;          /* seconds either side of the beat */
+const diffParams = () => DIFFS[difficulty]; /* per-difficulty tuning (DIFFS) */
 function best() { return mode === "rhythm" ? bests.rhythm[difficulty] : bests.classic; }
 function persistPrefs() {
   bests.difficulty = difficulty; bests.song = selectedSong;
@@ -482,9 +497,9 @@ function spawnItem() {
    so a single lantern position catches both. */
 const LANTERN_MAX_SPEED = 0.85;   /* screen widths per second, conservative */
 const CATCH_ZONE = 0.12;          /* two catch half-widths, conservative frac */
-function maxJumpFor(dtSec) {
+function maxJumpFor(dtSec, slackSec) {
   if (dtSec <= 0) return 0.10;    /* simultaneous: one position catches both */
-  return Math.min(0.80, CATCH_ZONE + LANTERN_MAX_SPEED * (dtSec + 0.30));
+  return Math.min(0.80, CATCH_ZONE + LANTERN_MAX_SPEED * (dtSec + (slackSec == null ? 0.30 : slackSec)));
 }
 function buildChart(diffKey, bpm, seconds) {
   const diff = DIFFS[diffKey || difficulty];
@@ -494,22 +509,25 @@ function buildChart(diffKey, bpm, seconds) {
   let prevX = 0.5, prevBeat = 4;
   for (let beat = 8; beat <= totalBeats - 4; beat += diff.step) {
     const t = beat / totalBeats;
-    const onBeat = Number.isInteger(beat);
-    const range = onBeat ? diff.onBeat : diff.offBeat;
+    const frac = beat - Math.floor(beat);
+    const onBeat = frac === 0;
+    let range = onBeat ? diff.onBeat
+      : frac === 0.5 ? (t >= diff.offBeatFrom ? diff.offBeat : null)
+      : (t >= diff.sixteenthFrom ? diff.sixteenth : null);
     if (!range) continue;
     const density = range[0] + (range[1] - range[0]) * t;
     if (Math.random() > density) continue;
-    const meteorChance = 0.10 + t * 0.14;
+    const meteorChance = diff.meteor[0] + (diff.meteor[1] - diff.meteor[0]) * t;
     const roll = Math.random();
     const type = roll < meteorChance ? "meteor" : (roll < meteorChance + 0.07 ? "gold" : "star");
-    const maxJump = maxJumpFor((beat - prevBeat) * beatSec);
+    const maxJump = maxJumpFor((beat - prevBeat) * beatSec, diff.windows.good);
     let x = 0.08 + Math.random() * 0.84;
     x = Math.max(prevX - maxJump, Math.min(prevX + maxJump, x));
     x = Math.max(0.06, Math.min(0.94, x));
     notes.push({ type, x, targetBeat: beat });
     if (type !== "meteor") { prevX = x; prevBeat = beat; }
     /* Occasional simultaneous pair, close enough for one lantern. */
-    if (type === "star" && onBeat && t > 0.45 && Math.random() < 0.14) {
+    if (type === "star" && onBeat && t > diff.pairFrom && Math.random() < diff.pairChance) {
       const dir = x < 0.5 ? 1 : -1;
       const x2 = Math.max(0.06, Math.min(0.94, x + dir * (0.06 + Math.random() * 0.04)));
       notes.push({ type: "star", x: x2, targetBeat: beat });
@@ -628,8 +646,8 @@ function updateClassic(dt) {
   items = items.filter(it => !it.done);
 }
 function judgeKind(errSec) {
-  const a = Math.abs(errSec);
-  return a <= 0.06 ? "PERFECT" : a <= 0.14 ? "GREAT" : "GOOD";
+  const a = Math.abs(errSec), w = diffParams().windows;
+  return a <= w.perfect ? "PERFECT" : a <= w.great ? "GREAT" : "GOOD";
 }
 function updateRhythm(dt) {
   const beat = Music.beatNow();
@@ -637,37 +655,38 @@ function updateRhythm(dt) {
   timeLeft = Math.max(0, sessionSeconds() - elapsed);
   tickTimer();
   if (beat >= sessionSeconds() / Music.BEAT) { endGame(); return; }
-  /* Spawn notes FALL_BEATS before their target beat. */
-  while (chartIdx < chart.length && chart[chartIdx].targetBeat - FALL_BEATS <= beat) {
+  const diff = diffParams(), fallBeats = diff.fallBeats, judgeWindow = diff.windows.good;
+  /* Spawn notes fallBeats before their target beat. */
+  while (chartIdx < chart.length && chart[chartIdx].targetBeat - fallBeats <= beat) {
     const n = chart[chartIdx++];
     items.push({ type: n.type, x: n.x, targetBeat: n.targetBeat, y: -0.05,
       sway: 0, swayAmp: 0, rot: 0, vr: 1.2, alignedPrev: false, prevErr: -Infinity,
       r: (n.type === "meteor" ? 21 : n.type === "gold" ? 17 : 15) * unit });
   }
-  const catchY = H * CATCH_Y_FRAC, catchHalf = 64 * unit, lx = lantern.x * W;
+  const catchY = H * CATCH_Y_FRAC, catchHalf = diff.catchHalf * unit, lx = lantern.x * W;
   for (const it of items) {
     /* Position is a pure function of the audio clock: exact beat sync. */
-    const prog = (beat - (it.targetBeat - FALL_BEATS)) / FALL_BEATS;
+    const prog = (beat - (it.targetBeat - fallBeats)) / fallBeats;
     it.y = -0.05 + (CATCH_Y_FRAC + 0.05) * prog;
     it.rot += it.vr * 0.016;
     const err = (beat - it.targetBeat) * Music.BEAT; /* seconds from the beat */
     /* Magnet: inside the judgment window, nearby stars drift to the lantern. */
-    if (!it.done && it.type !== "meteor" && Math.abs(err) <= JUDGE_WINDOW &&
-        Math.abs(it.x - lantern.x) * W < 135 * unit)
-      it.x += (lantern.x - it.x) * Math.min(1, dt * 7);
+    if (!it.done && it.type !== "meteor" && Math.abs(err) <= judgeWindow &&
+        Math.abs(it.x - lantern.x) * W < diff.magnetRange * unit)
+      it.x += (lantern.x - it.x) * Math.min(1, dt * diff.magnetRate);
     const ix = it.x * W, iy = it.y * H;
     const aligned = Math.abs(ix - lx) < catchHalf;
     if (!it.done) {
       if (it.type === "meteor") {
-        if (aligned && Math.abs(err) <= JUDGE_WINDOW &&
+        if (aligned && Math.abs(err) <= judgeWindow &&
             (it.prevErr < 0 && err >= 0 || !it.alignedPrev)) {
           it.done = true; hitMeteor(ix, catchY);
-        } else if (err > JUDGE_WINDOW) it.done = true; /* dodged */
+        } else if (err > judgeWindow) it.done = true; /* dodged */
       } else if (aligned && it.prevErr < 0 && err >= 0) {
         it.done = true; catchStar(it, ix, catchY, "PERFECT"); /* in place on the beat */
-      } else if (aligned && !it.alignedPrev && Math.abs(err) <= JUDGE_WINDOW) {
+      } else if (aligned && !it.alignedPrev && Math.abs(err) <= judgeWindow) {
         it.done = true; catchStar(it, ix, iy, judgeKind(err)); /* slid in off-beat */
-      } else if (err > JUDGE_WINDOW) {
+      } else if (err > judgeWindow) {
         it.done = true; missStar(ix, true);
       }
     }
@@ -845,7 +864,7 @@ function draw(now) {
     if (mode === "rhythm" && it.type !== "meteor") {
       /* Approach ring shrinks onto the star exactly on its beat. */
       const beatsLeft = it.targetBeat - Music.beatNow();
-      if (beatsLeft > 0 && beatsLeft < FALL_BEATS) {
+      if (beatsLeft > 0 && beatsLeft < diffParams().fallBeats) {
         ctx.save();
         ctx.strokeStyle = "rgba(155,231,255,.65)"; ctx.lineWidth = 2 * unit;
         ctx.beginPath();
