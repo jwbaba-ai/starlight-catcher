@@ -75,13 +75,22 @@ const Platform = (() => {
     onAudioEnabledChange: f => audioListeners.push(f),
     onPause:  f => pauseListeners.push(f),
     onResume: f => resumeListeners.push(f),
-    /* Save shape: { classic, rhythm: {easy,normal,hard,expert}, difficulty, song, sfx }.
+    /* Save shape: { classic, rhythm: {easy,normal,hard,expert}, difficulty, song, sfx,
+       offsetMs, tutorialSeen, daily: {"YYYY-MM-DD": score} }.
        Legacy { best } -> classic; legacy numeric rhythm -> rhythm.normal. */
     loadBests() {
       if (!loadPromise) {
         loadPromise = (async () => {
           const empty = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 },
-                          difficulty: "normal", song: 0, sfx: true };
+                          difficulty: "normal", song: 0, sfx: true,
+                          offsetMs: 0, tutorialSeen: false, daily: {} };
+          const normDaily = d => {
+            const out = {};
+            if (d && typeof d === "object")
+              for (const k of Object.keys(d).sort().slice(-30))
+                if (/^\d{4}-\d{2}-\d{2}$/.test(k) && Number(d[k]) > 0) out[k] = Number(d[k]);
+            return out;
+          };
           const norm = d => ({ classic: Number(d.classic ?? d.best) || 0,
             rhythm: typeof d.rhythm === "object" && d.rhythm
               ? { easy: Number(d.rhythm.easy) || 0, normal: Number(d.rhythm.normal) || 0,
@@ -89,7 +98,13 @@ const Platform = (() => {
               : { easy: 0, normal: Number(d.rhythm) || 0, hard: 0, expert: 0 },
             difficulty: ["easy","normal","hard","expert"].includes(d.difficulty) ? d.difficulty : "normal",
             song: Number(d.song) || 0,
-            sfx: !(d.sfx === false || d.sfx === "false") });
+            sfx: !(d.sfx === false || d.sfx === "false"),
+            offsetMs: Math.max(-100, Math.min(100,
+              Math.round((Number(d.offsetMs) || 0) / 10) * 10)),
+            tutorialSeen: d.tutorialSeen === true || d.tutorialSeen === "true",
+            daily: normDaily(typeof d.daily === "string"
+              ? (() => { try { return JSON.parse(d.daily); } catch (e) { return null; } })()
+              : d.daily) });
           if (yt && yt.game && yt.game.loadData) {
             try {
               const raw = await yt.game.loadData();
@@ -106,7 +121,10 @@ const Platform = (() => {
                         expert: localStorage.getItem("starlightCatcherBestRhythmExpert") },
               difficulty: localStorage.getItem("starlightCatcherDifficulty"),
               song: localStorage.getItem("starlightCatcherSong"),
-              sfx: localStorage.getItem("starlightCatcherSfx") });
+              sfx: localStorage.getItem("starlightCatcherSfx"),
+              offsetMs: localStorage.getItem("starlightCatcherOffsetMs"),
+              tutorialSeen: localStorage.getItem("starlightCatcherTutorialSeen"),
+              daily: localStorage.getItem("starlightCatcherDaily") });
           } catch (e) { return empty; }
         })();
       }
@@ -125,6 +143,9 @@ const Platform = (() => {
           localStorage.setItem("starlightCatcherDifficulty", bests.difficulty);
           localStorage.setItem("starlightCatcherSong", String(bests.song));
           localStorage.setItem("starlightCatcherSfx", String(bests.sfx !== false));
+          localStorage.setItem("starlightCatcherOffsetMs", String(bests.offsetMs || 0));
+          localStorage.setItem("starlightCatcherTutorialSeen", String(!!bests.tutorialSeen));
+          localStorage.setItem("starlightCatcherDaily", JSON.stringify(bests.daily || {}));
         } catch (e) {}
       }
     }
@@ -438,10 +459,10 @@ const Music = (() => {
 /* ---------- State ---------- */
 const GAME_SECONDS = 60; /* classic + synth fallback; song rhythm is 75 s */
 function sessionSeconds() { return mode === "rhythm" ? Music.sessionSeconds() : GAME_SECONDS; }
-const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4 };
+const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4, HOWTO: 5 };
 let state = State.TITLE;
 let mode = "classic"; /* "classic" | "rhythm" */
-let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 }, difficulty: "normal", song: 0, sfx: true };
+let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 }, difficulty: "normal", song: 0, sfx: true, offsetMs: 0, tutorialSeen: false, daily: {} };
 let score = 0, combo = 0, bestCombo = 0, caught = 0;
 let timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, shake = 0, flash = 0;
 let lastWholeSecond = GAME_SECONDS;
@@ -455,7 +476,30 @@ const lantern = { x: 0.5, tx: 0.5, tilt: 0, glow: 0 };
 const keys = { left: false, right: false };
 let pointerActive = false;
 const CATCH_Y_FRAC = 0.82;
-const diffParams = () => DIFFS[difficulty]; /* per-difficulty tuning (DIFFS) */
+/* Daily mode: fixed NORMAL density for fairness, date-seeded chart. */
+let dailyMode = false, dailyDate = "";
+let offsetMs = 0;        /* judgment offset calibration, -100..+100 ms */
+let tutorialSeen = false;
+let pendingStart = null; /* { daily } waiting behind the tutorial */
+function todayStr(d) {
+  const t = d || new Date();
+  return t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") +
+         "-" + String(t.getDate()).padStart(2, "0");
+}
+/* Deterministic RNG (mulberry32 over a string hash) for daily charts. */
+function seededRng(seedStr) {
+  let h = 2166136261;
+  for (let i = 0; i < seedStr.length; i++) { h ^= seedStr.charCodeAt(i); h = Math.imul(h, 16777619); }
+  let a = h >>> 0;
+  return function () {
+    a = (a + 0x6D2B79F5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const diffParams = () => DIFFS[dailyMode ? "normal" : difficulty];
 /* Rhythm lanes (Piano-Tiles style): 4 vertical lanes. On narrow screens
    the field fills the width (large tap targets); on desktop it is a
    centered column. The lantern glides to the last tapped lane. */
@@ -478,9 +522,14 @@ function refreshLaneHeld() {
   const fromPointers = new Set(lanePointers.values());
   laneHeld = [0, 1, 2, 3].map(l => laneKeys.has(l) || fromPointers.has(l));
 }
-function best() { return mode === "rhythm" ? bests.rhythm[difficulty] : bests.classic; }
+function best() {
+  if (mode !== "rhythm") return bests.classic;
+  return dailyMode ? ((bests.daily && bests.daily[dailyDate]) || 0)
+                   : bests.rhythm[difficulty];
+}
 function persistPrefs() {
   bests.difficulty = difficulty; bests.song = selectedSong; bests.sfx = Sound.isSfx();
+  bests.offsetMs = offsetMs; bests.tutorialSeen = tutorialSeen;
   Platform.saveBests(bests);
 }
 
@@ -511,9 +560,27 @@ function resetGame() {
   lanePointers.clear(); laneKeys.clear(); refreshLaneHeld();
 }
 let startToken = 0;
-async function startGame(m) {
+function showTutorial(pending) {
+  pendingStart = pending || null;
+  state = State.HOWTO;
+}
+function dismissTutorial() {
+  tutorialSeen = true; persistPrefs();
+  const pending = pendingStart; pendingStart = null;
+  if (pending) startGame("rhythm", { daily: pending.daily, skipTutorial: true });
+  else state = State.TITLE;
+}
+async function startGame(m, opts) {
+  opts = opts || {};
   mode = m || mode;
-  Sound.unlock(); Sound.click();
+  Sound.unlock();
+  if (mode === "rhythm" && !tutorialSeen && !opts.skipTutorial) {
+    showTutorial({ daily: !!opts.daily });
+    return;
+  }
+  Sound.click();
+  dailyMode = mode === "rhythm" && !!opts.daily;
+  if (dailyMode) { dailyDate = todayStr(); selectedSong = 0; }
   const token = ++startToken;
   if (mode === "rhythm") {
     Music.setSong(SONGS[selectedSong]);
@@ -524,7 +591,10 @@ async function startGame(m) {
     await Music.start();
     if (token !== startToken) return; /* superseded / went to title */
     resetGame(); /* session length now known (song 75 s / synth 60 s) */
-    chart = buildChart(); chartIdx = 0;
+    chart = dailyMode
+      ? buildChart("normal", Music.BPM, sessionSeconds(), seededRng("daily-" + dailyDate))
+      : buildChart();
+    chartIdx = 0;
     state = State.PLAYING;
   } else {
     Music.stop(); resetGame();
@@ -536,13 +606,19 @@ function endGame() {
   Music.stop();
   const newBest = score > best();
   if (newBest) {
-    if (mode === "rhythm") bests.rhythm[difficulty] = score; else bests.classic = score;
+    if (mode === "rhythm" && dailyMode) {
+      bests.daily = bests.daily || {};
+      bests.daily[dailyDate] = score;
+      for (const k of Object.keys(bests.daily).sort().slice(0, -30)) delete bests.daily[k];
+    }
+    else if (mode === "rhythm") bests.rhythm[difficulty] = score;
+    else bests.classic = score;
     persistPrefs();
   }
   Sound.gameOver(newBest);
   burst(lantern.x * W, H * CATCH_Y_FRAC, 42, "#ffd76a");
 }
-function toTitle() { startToken++; Music.stop(); Sound.resume(); state = State.TITLE; items = []; }
+function toTitle() { startToken++; Music.stop(); Sound.resume(); dailyMode = false; pendingStart = null; state = State.TITLE; items = []; }
 
 /* Classic spawner */
 function spawnItem() {
@@ -568,7 +644,8 @@ function spawnItem() {
    - rapid transitions (<= 1/4 beat apart) move at most 2 lanes;
    - a hold trail reserves its lane until its tail plus a half beat;
    - meteors never share a lane+beat with a star. */
-function buildChart(diffKey, bpm, seconds) {
+function buildChart(diffKey, bpm, seconds, rng) {
+  const rand = rng || Math.random;
   const diff = DIFFS[diffKey || difficulty];
   const beatSec = 60 / (bpm || Music.BPM);
   const totalBeats = (seconds || sessionSeconds()) / beatSec;
@@ -595,7 +672,7 @@ function buildChart(diffKey, bpm, seconds) {
       const w = prevLanes.includes(l) ? 0.35 : 1; /* discourage monotony */
       total += w; return w;
     });
-    let r = Math.random() * total;
+    let r = rand() * total;
     for (let i = 0; i < cands.length; i++) { r -= weights[i]; if (r <= 0) return cands[i]; }
     return cands[cands.length - 1];
   }
@@ -608,9 +685,9 @@ function buildChart(diffKey, bpm, seconds) {
       : (t >= diff.sixteenthFrom ? diff.sixteenth : null);
     if (!range) continue;
     const density = range[0] + (range[1] - range[0]) * t;
-    if (Math.random() > density) continue;
+    if (rand() > density) continue;
     const meteorChance = diff.meteor[0] + (diff.meteor[1] - diff.meteor[0]) * t;
-    const roll = Math.random();
+    const roll = rand();
     const type = roll < meteorChance ? "meteor" : (roll < meteorChance + 0.07 ? "gold" : "star");
     const lane = pickLane(laneCandidates(beat, null));
     if (lane < 0) continue;
@@ -622,8 +699,8 @@ function buildChart(diffKey, bpm, seconds) {
     /* Hold trail: on-beat stars only, NORMAL and up. */
     let holdBeats = 0;
     if (type === "star" && onBeat && diff.holdChance > 0 && t >= diff.holdFrom &&
-        Math.random() < diff.holdChance) {
-      holdBeats = diff === DIFFS.normal ? 1 : (Math.random() < 0.5 ? 1 : 1.5);
+        rand() < diff.holdChance) {
+      holdBeats = diff === DIFFS.normal ? 1 : (rand() < 0.5 ? 1 : 1.5);
       if (beat + holdBeats > totalBeats - 4) holdBeats = 0;
     }
     notes.push({ type, lane, targetBeat: beat, holdBeats });
@@ -632,7 +709,7 @@ function buildChart(diffKey, bpm, seconds) {
     const slotLanes = [lane];
     /* Simultaneous double: a second lane, same beat. */
     if (type === "star" && holdBeats === 0 && onBeat && t > diff.pairFrom &&
-        Math.random() < diff.pairChance) {
+        rand() < diff.pairChance) {
       const lane2 = pickLane(laneCandidates(beat, [lane]));
       if (lane2 >= 0) {
         notes.push({ type: "star", lane: lane2, targetBeat: beat, holdBeats: 0 });
@@ -772,12 +849,15 @@ function tapCatchAt(beat, lane) {
   if (state !== State.PLAYING || mode !== "rhythm") return 0;
   if (lane == null || lane < 0 || lane >= LANES) return 0;
   lanternLane = lane;
+  /* Offset calibration: +offset means the player taps late (device
+     latency), so shift the effective tap time earlier by that amount. */
+  const effBeat = beat - (offsetMs / 1000) / Music.BEAT;
   const judgeWindow = diffParams().windows.good;
   const ix = laneCenterX(lane), catchY = H * CATCH_Y_FRAC;
   let bestStar = null, bestMeteor = null;
   for (const it of items) {
     if (it.done || it.lane !== lane || it.headCaught) continue;
-    const err = (beat - it.targetBeat) * Music.BEAT;
+    const err = (effBeat - it.targetBeat) * Music.BEAT;
     if (Math.abs(err) > judgeWindow) continue;
     if (it.type === "meteor") {
       if (!bestMeteor || Math.abs(err) < Math.abs(bestMeteor.err)) bestMeteor = { it, err };
@@ -825,7 +905,8 @@ function gameURL() {
 function shareText() {
   const lines = ["⭐ Starlight Catcher — " + score + " pts"];
   if (mode === "rhythm")
-    lines.push("♪ " + SONGS[selectedSong].title + " — YUSIMHI · " + DIFFS[difficulty].label +
+    lines.push("♪ " + SONGS[selectedSong].title + " — YUSIMHI · " +
+               (dailyMode ? "DAILY " + dailyDate : DIFFS[difficulty].label) +
                " · Grade " + gradeFor(accuracy()) +
                " (" + Math.round(accuracy() * 100) + "%)");
   else lines.push("Classic mode");
@@ -846,7 +927,8 @@ function drawShareCard() {
   g.fillText(String(score), 600, 320);
   g.fillStyle = "#ffe9a3"; g.font = "700 40px system-ui, sans-serif";
   g.fillText(mode === "rhythm"
-    ? "♪ " + SONGS[selectedSong].title + " · " + DIFFS[difficulty].label +
+    ? "♪ " + SONGS[selectedSong].title + " · " +
+      (dailyMode ? "DAILY " + dailyDate : DIFFS[difficulty].label) +
       " · Grade " + gradeFor(accuracy())
     : "Classic mode", 600, 420);
   g.fillStyle = "rgba(255,255,255,.85)"; g.font = "600 36px system-ui, sans-serif";
@@ -896,7 +978,10 @@ function updateRhythm(dt) {
   timeLeft = Math.max(0, sessionSeconds() - elapsed);
   tickTimer();
   if (beat >= sessionSeconds() / Music.BEAT) { endGame(); return; }
-  const diff = diffParams(), fallBeats = diff.fallBeats, judgeWindow = diff.windows.good;
+  const diff = diffParams(), fallBeats = diff.fallBeats;
+  /* A positive offset means late taps still count, so notes stay
+     catchable until window + offset. */
+  const judgeWindow = diff.windows.good + Math.max(0, offsetMs) / 1000;
   const catchY = H * CATCH_Y_FRAC;
   /* Spawn notes fallBeats before their target beat. */
   while (chartIdx < chart.length && chart[chartIdx].targetBeat - fallBeats <= beat) {
@@ -1113,7 +1198,8 @@ function pillButton(label, cx, cy, w, h, now, pulse) {
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
 let classicButton = null, rhythmButton = null, againButton = null, menuButton = null, shareButton = null;
-let sfxButton = null;
+let sfxButton = null, offsetMinusButton = null, offsetPlusButton = null,
+    howtoButton = null, dailyButton = null, howtoDismissButton = null;
 let diffButtons = {}, songRows = [];
 function smallPill(label, cx, cy, w, h, selected, dim) {
   ctx.save();
@@ -1217,9 +1303,9 @@ function draw(now) {
                                  104 * unit, 36 * unit, difficulty === d, false);
     });
     /* Song select: data-driven from SONGS; locked until src/chart added. */
-    text("YUSIMHI SONGS", cx, H * 0.455, 14, "rgba(255,255,255,.55)", 800);
-    const listW = Math.min(560 * unit, W * 0.94), rowH = Math.min(40 * unit, H * 0.062);
-    let ry = H * 0.455 + rowH * 0.85;
+    text("YUSIMHI SONGS", cx, H * 0.448, 14, "rgba(255,255,255,.55)", 800);
+    const listW = Math.min(560 * unit, W * 0.94), rowH = Math.min(37 * unit, H * 0.054);
+    let ry = H * 0.448 + rowH * 0.82;
     songRows = SONGS.map((sg, i) => {
       const playable = songPlayable(sg);
       const selected = i === selectedSong;
@@ -1243,8 +1329,49 @@ function draw(now) {
       ry += rowH + 5 * unit;
       return rect;
     });
-    text("RHYTHM: tap lanes (D F J K) on the beat · hold long trails · don't tap meteors",
-         cx, Math.min(H - 18 * unit, ry + 12 * unit), 14, "rgba(255,255,255,.5)", 600);
+    /* Controls row: OFFSET calibration | HOW TO | DAILY */
+    const cy2 = ry + 24 * unit, left = cx - listW / 2;
+    text("OFFSET", left + 34 * unit, cy2, 13, "rgba(255,255,255,.55)", 800);
+    offsetMinusButton = smallPill("−", left + 88 * unit, cy2, 46 * unit, 36 * unit, false, false);
+    text((offsetMs > 0 ? "+" : "") + offsetMs + "ms", left + 140 * unit, cy2, 16, "#ffe9a3", 800);
+    offsetPlusButton = smallPill("+", left + 196 * unit, cy2, 46 * unit, 36 * unit, false, false);
+    howtoButton = smallPill("? HOW TO", cx + listW * 0.13, cy2, 118 * unit, 36 * unit, false, false);
+    const dBest = (bests.daily && bests.daily[todayStr()]) || 0;
+    dailyButton = smallPill("★ DAILY", cx + listW * 0.39, cy2, listW * 0.22, 36 * unit, false, false);
+    text("DAILY: same NORMAL chart for everyone today" +
+         (dBest ? " · today's best " + dBest : "") + " · ? = how to play",
+         cx, Math.min(H - 16 * unit, cy2 + 34 * unit), 13, "rgba(255,255,255,.5)", 600);
+  } else if (state === State.HOWTO) {
+    ctx.fillStyle = "rgba(8,10,28,.72)"; ctx.fillRect(0, 0, W, H);
+    const pw = Math.min(560 * unit, W * 0.92), ph = Math.min(470 * unit, H * 0.78);
+    const px = cx - pw / 2, py = H / 2 - ph / 2;
+    ctx.save();
+    ctx.fillStyle = "rgba(20,26,54,.96)"; ctx.strokeStyle = "rgba(255,215,106,.6)";
+    ctx.lineWidth = 2 * unit;
+    ctx.beginPath(); ctx.roundRect(px, py, pw, ph, 20 * unit); ctx.fill(); ctx.stroke();
+    ctx.restore();
+    text("HOW TO PLAY", cx, py + 44 * unit, 30, "#ffffff", 900);
+    const lines = [
+      ["★", "Tap the lane (or D F J K) as a star", "crosses the judgment line"],
+      ["◎", "PERFECT = tap exactly on the beat", "GREAT / GOOD = a little early or late"],
+      ["▬", "Hold long star trails", "keep the lane pressed until the tail passes"],
+      ["☄", "Don't tap meteor lanes!", "let meteors pass — tapping costs combo"],
+      ["★", "DAILY chart", "same NORMAL chart for everyone, every day"]
+    ];
+    let ly = py + ph * 0.20; const lstep = ph * 0.135;
+    for (const [icon, a, b] of lines) {
+      text(icon, px + 42 * unit, ly + 10 * unit, 26,
+           icon === "☄" ? "#ff8f8f" : "#ffd76a", 900);
+      ctx.font = "800 " + Math.round(18 * unit) + "px 'Segoe UI', system-ui, sans-serif";
+      ctx.textAlign = "left"; ctx.textBaseline = "middle"; ctx.fillStyle = "#ffffff";
+      ctx.fillText(a, px + 74 * unit, ly);
+      ctx.font = "600 " + Math.round(15 * unit) + "px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillStyle = "rgba(255,255,255,.65)";
+      ctx.fillText(b, px + 74 * unit, ly + 24 * unit);
+      ly += lstep;
+    }
+    howtoDismissButton = pillButton(pendingStart ? "START ♪" : "GOT IT",
+                                    cx, py + ph - 46 * unit, 220 * unit, 54 * unit, now, true);
   } else if (state === State.PLAYING || state === State.PAUSED) {
     text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
     if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) * (fever ? 2 : 1) +
@@ -1273,7 +1400,10 @@ function draw(now) {
   } else if (state === State.OVER) {
     ctx.fillStyle = "rgba(8,10,28,.45)"; ctx.fillRect(0, 0, W, H);
     text("TIME UP!", cx, H * 0.22, 46, "#ffffff", 900);
-    text(mode === "rhythm" ? "RHYTHM · " + DIFFS[difficulty].label : "CLASSIC MODE",
+    text(mode === "rhythm"
+           ? (dailyMode ? "DAILY · " + dailyDate + " · NORMAL"
+                        : "RHYTHM · " + DIFFS[difficulty].label)
+           : "CLASSIC MODE",
          cx, H * 0.22 + 40 * unit, 17, "rgba(255,255,255,.65)", 700);
     if (mode === "rhythm" && Music.usingSong())
       text(Music.songTitle, cx, H * 0.22 + 66 * unit, 16, "#ffe9a3", 700);
@@ -1309,7 +1439,19 @@ function hitButton(btn, x, y) {
 }
 function press(x, y) {
   Sound.unlock();
+  if (state === State.HOWTO) { dismissTutorial(); return; }
   if (state === State.TITLE) {
+    if (hitButton(offsetMinusButton, x, y) || hitButton(offsetPlusButton, x, y)) {
+      offsetMs = Math.max(-100, Math.min(100,
+        offsetMs + (hitButton(offsetPlusButton, x, y) ? 10 : -10)));
+      Sound.judgment("PERFECT"); /* preview tick */
+      persistPrefs(); return;
+    }
+    if (hitButton(howtoButton, x, y)) { Sound.click(); showTutorial(null); return; }
+    if (hitButton(dailyButton, x, y)) {
+      if (songPlayable(SONGS[0])) { mode = "rhythm"; startGame("rhythm", { daily: true }); }
+      return;
+    }
     if (hitButton(sfxButton, x, y)) {
       Sound.setSfx(!Sound.isSfx());
       if (Sound.isSfx()) Sound.judgment("GREAT"); /* soft preview tick */
@@ -1332,7 +1474,7 @@ function press(x, y) {
         }
     }
   } else if (state === State.OVER) {
-    if (hitButton(againButton, x, y)) startGame(mode);
+    if (hitButton(againButton, x, y)) startGame(mode, { daily: dailyMode });
     else if (hitButton(shareButton, x, y)) shareScore();
     else if (hitButton(menuButton, x, y)) toTitle();
   } else if (state === State.PAUSED) { resumeGame(); }
@@ -1375,13 +1517,20 @@ window.addEventListener("keydown", e => {
   else if (mode === "classic" && (e.key === "ArrowRight" || key === "d")) { keys.right = true; e.preventDefault(); }
   else if (e.key === " " || e.key === "Enter") {
     e.preventDefault();
-    if (state === State.TITLE || state === State.OVER) startGame(mode);
+    if (state === State.HOWTO) dismissTutorial();
+    else if (state === State.TITLE) startGame(mode);
+    else if (state === State.OVER) startGame(mode, { daily: dailyMode });
     else if (state === State.PAUSED) resumeGame();
     else if (state === State.PLAYING) pauseGame();
   } else if (e.key === "1" && state === State.TITLE) startGame("classic");
   else if (e.key === "2" && state === State.TITLE) startGame("rhythm");
   else if ((key === "p") && state === State.PLAYING) pauseGame();
   else if ((key === "p") && state === State.PAUSED) resumeGame();
+  else if (state === State.TITLE && (e.key === "ArrowLeft" || e.key === "ArrowRight")) {
+    offsetMs = Math.max(-100, Math.min(100, offsetMs + (e.key === "ArrowRight" ? 10 : -10)));
+    Sound.judgment("PERFECT"); persistPrefs();
+  }
+  else if (e.key === "Escape" && state === State.HOWTO) dismissTutorial();
   else if (e.key === "Escape" && state !== State.TITLE) toTitle();
   else if (key === "m") {
     Sound.setMuted(!Sound.isMuted()); refreshMuteBtn();
@@ -1429,15 +1578,24 @@ Music.setSong(SONGS[selectedSong]);
 Platform.loadBests().then(v => {
   bests = v;
   difficulty = v.difficulty;
+  offsetMs = v.offsetMs || 0;
+  tutorialSeen = !!v.tutorialSeen;
   Sound.setSfx(v.sfx !== false);
   if (SONGS[v.song] && songPlayable(SONGS[v.song])) selectedSong = v.song;
   Music.setSong(SONGS[selectedSong]);
 });
 window.__starlightTest = { buildChart, SONGS, DIFFS, LANES, Sound, press, draw,
   tapCatchAt, Music, judgeKind, gradeFor, accuracy, shareText, updateRhythm,
-  laneFromX, laneCenterX, laneField,
+  laneFromX, laneCenterX, laneField, seededRng, todayStr, startGame,
+  dailyChartFor: (dateStr, bpm, seconds) =>
+    buildChart("normal", bpm || 92, seconds || 75, seededRng("daily-" + dateStr)),
+  _setOffset(ms) { offsetMs = ms; },
+  _getOffset: () => offsetMs,
+  _setTutorialSeen(v) { tutorialSeen = !!v; },
+  _tutorialSeen: () => tutorialSeen,
+  _dismissTutorial: dismissTutorial,
   _setupRhythm(diff, testItems, lane) {
-    mode = "rhythm"; difficulty = diff; state = State.PLAYING;
+    mode = "rhythm"; difficulty = diff; state = State.PLAYING; dailyMode = false;
     items = testItems; lanternLane = lane == null ? 1 : lane;
     combo = 0; score = 0; caught = 0; fever = false;
     judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
@@ -1449,7 +1607,8 @@ window.__starlightTest = { buildChart, SONGS, DIFFS, LANES, Sound, press, draw,
     refreshLaneHeld();
   },
   _state: () => ({ score, combo, caught, judgments: { ...judgments },
-                   items: items.length, lanternLane, laneHeld: [...laneHeld] }) };
+                   items: items.length, lanternLane, laneHeld: [...laneHeld],
+                   state, mode, dailyMode, dailyDate, offsetMs, tutorialSeen }) };
 requestAnimationFrame(frame);
 </script>
 </body>

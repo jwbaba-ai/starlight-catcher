@@ -135,3 +135,23 @@ NORMAL: occasional off-beats in second half (~104 notes). EASY unchanged (~53 no
   0.05 dull tone. Title-screen SFX ON/OFF toggle, persisted in save
   data (`sfx`, default on); master mute still applies. Classic sounds
   unchanged.
+
+## Offset calibration + tutorial + daily chart (2026-12-17)
+- OFFSET setting on the title screen: -100..+100 ms in 10 ms steps
+  (- / + buttons or Left/Right arrows), persisted in save data
+  (`offsetMs`). Positive offset = you tap late (device latency); the
+  effective tap time is shifted earlier by that amount for judgment,
+  and notes stay catchable until window + offset. Adjusting plays a
+  soft preview tick.
+- Tutorial overlay before the first rhythm game (and via the
+  "? HOW TO" title button): tap lane on the line (D F J K), PERFECT
+  timing, hold long trails, don't tap meteors, daily chart. Dismiss
+  with tap/button/Space; `tutorialSeen` persisted in save data.
+- DAILY mode (title ★ DAILY button): 경로 재탐색 with a date-seeded
+  chart (mulberry32 seeded RNG, seed "daily-YYYY-MM-DD", local date)
+  at fixed NORMAL density, so everyone gets the same chart that day;
+  existing chart fairness rules apply. Daily best stored per date in
+  save data (`daily`, pruned to the last 30 days); today's best shows
+  on the title screen; share text/card include "DAILY YYYY-MM-DD".
+  Note: the chart is built from the loaded session (song 92 BPM/75 s);
+  the synth fallback (120 BPM/60 s) would produce a different chart.
