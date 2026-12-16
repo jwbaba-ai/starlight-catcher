@@ -53,3 +53,12 @@ Works in portrait and landscape; the canvas fills the viewport with no scrolling
 - **Still needed before submission** (once invited to the Developer Portal): insert the SDK tag,
   run the Playables Test Suite on desktop web / mobile web / Android / iOS, prepare thumbnails
   in the required aspect ratios, complete the IARC age-rating questionnaire, and submit for review.
+
+## Rhythm mode (added 2026-12-16)
+
+- Title screen mode select: **CLASSIC** / **RHYTHM ♪** (keys `1` / `2`; Space starts the highlighted mode; `Esc` returns to menu).
+- Synthesized backing track (WebAudio, no audio files): 120 BPM, Am–F–C–G, kick/hat/bass/arp/pad via lookahead scheduling on `AudioContext.currentTime`. Placeholder until a licensed YUSIMHI track replaces the `Music` module (keep BPM/start-time semantics).
+- Stars spawn 4 beats before their target beat and cross the catch line exactly on the beat; position is a pure function of the audio clock. Approach ring shrinks onto each star on its beat; dashed catch line + lantern pulse ring show the beat.
+- Judgments: in place on the beat = PERFECT (+20), sliding in within ±140 ms = GREAT (+10), within ±250 ms = GOOD; later = MISS (combo lost). Meteors still cost −30 if caught. Judgment counts shown on the game-over screen.
+- Pause (Space / platform onPause) suspends the AudioContext, freezing music, chart, and judgments in sync. Mute / platform audio-off silences via master gain while timing continues.
+- Best scores stored separately per mode through the Platform abstraction (`{classic, rhythm}`; legacy single best migrates to classic).
