@@ -75,20 +75,21 @@ const Platform = (() => {
     onAudioEnabledChange: f => audioListeners.push(f),
     onPause:  f => pauseListeners.push(f),
     onResume: f => resumeListeners.push(f),
-    /* Save shape: { classic, rhythm: {easy,normal,hard,expert}, difficulty, song }.
+    /* Save shape: { classic, rhythm: {easy,normal,hard,expert}, difficulty, song, sfx }.
        Legacy { best } -> classic; legacy numeric rhythm -> rhythm.normal. */
     loadBests() {
       if (!loadPromise) {
         loadPromise = (async () => {
           const empty = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 },
-                          difficulty: "normal", song: 0 };
+                          difficulty: "normal", song: 0, sfx: true };
           const norm = d => ({ classic: Number(d.classic ?? d.best) || 0,
             rhythm: typeof d.rhythm === "object" && d.rhythm
               ? { easy: Number(d.rhythm.easy) || 0, normal: Number(d.rhythm.normal) || 0,
                   hard: Number(d.rhythm.hard) || 0, expert: Number(d.rhythm.expert) || 0 }
               : { easy: 0, normal: Number(d.rhythm) || 0, hard: 0, expert: 0 },
             difficulty: ["easy","normal","hard","expert"].includes(d.difficulty) ? d.difficulty : "normal",
-            song: Number(d.song) || 0 });
+            song: Number(d.song) || 0,
+            sfx: !(d.sfx === false || d.sfx === "false") });
           if (yt && yt.game && yt.game.loadData) {
             try {
               const raw = await yt.game.loadData();
@@ -104,7 +105,8 @@ const Platform = (() => {
                         hard: localStorage.getItem("starlightCatcherBestRhythmHard"),
                         expert: localStorage.getItem("starlightCatcherBestRhythmExpert") },
               difficulty: localStorage.getItem("starlightCatcherDifficulty"),
-              song: localStorage.getItem("starlightCatcherSong") });
+              song: localStorage.getItem("starlightCatcherSong"),
+              sfx: localStorage.getItem("starlightCatcherSfx") });
           } catch (e) { return empty; }
         })();
       }
@@ -122,6 +124,7 @@ const Platform = (() => {
                                  String(bests.rhythm[d]));
           localStorage.setItem("starlightCatcherDifficulty", bests.difficulty);
           localStorage.setItem("starlightCatcherSong", String(bests.song));
+          localStorage.setItem("starlightCatcherSfx", String(bests.sfx !== false));
         } catch (e) {}
       }
     }
@@ -145,6 +148,7 @@ window.addEventListener("resize", resize);
 /* ---------- Audio (generated, no files) ---------- */
 const Sound = (() => {
   let ac = null, master = null, musicBus = null, muted = false, holdSuspended = false;
+  let sfxEnabled = true, noiseBuf = null; /* rhythm tap SFX toggle (title) */
   function ensure() {
     if (ac) { if (ac.state === "suspended" && !holdSuspended) ac.resume(); return true; }
     const AC = window.AudioContext || window.webkitAudioContext;
@@ -170,6 +174,25 @@ const Sound = (() => {
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g); g.connect(master); o.start(t); o.stop(t + dur + 0.02);
   }
+  /* Soft percussive tick: short high-passed noise (shaker/hi-hat like),
+     no pitch, so it sits under the song instead of clashing with it.
+     Peak gain is a small fraction of the music bus (0.9 into master 0.5). */
+  function tick(vol, dur, hpFreq) {
+    if (!sfxEnabled || !ensure()) return;
+    const t = ac.currentTime;
+    if (!noiseBuf) {
+      noiseBuf = ac.createBuffer(1, ac.sampleRate * 0.1, ac.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
+    }
+    const src = ac.createBufferSource(); src.buffer = noiseBuf;
+    const f = ac.createBiquadFilter(); f.type = "highpass"; f.frequency.value = hpFreq;
+    const g = ac.createGain();
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    src.connect(f); f.connect(g); g.connect(master);
+    src.start(t); src.stop(t + dur + 0.02);
+  }
   return {
     unlock: ensure,
     context: () => (ensure() ? ac : null),
@@ -177,6 +200,8 @@ const Sound = (() => {
     now: () => (ac ? ac.currentTime : 0),
     setMuted(m) { muted = m; applyGain(); },
     isMuted: () => muted,
+    setSfx(on) { sfxEnabled = !!on; },
+    isSfx: () => sfxEnabled,
     refreshGain: applyGain,
     /* Freeze the audio clock (music + beat timing pause together). */
     suspend() { holdSuspended = true; if (ac && ac.state === "running") ac.suspend(); },
@@ -184,13 +209,20 @@ const Sound = (() => {
     catchStar(combo) { const base = 660 * Math.pow(1.059, Math.min(combo, 12));
       tone(base, 0.16, "sine", 0.28); tone(base * 1.5, 0.22, "sine", 0.18, null, 0.05); },
     catchGold() { [880, 1174, 1568].forEach((f, i) => tone(f, 0.25, "triangle", 0.25, null, i * 0.06)); },
+    /* Rhythm judgments: soft ticks only (peak <= 0.05 vs music bus 0.9).
+       PERFECT adds a faint sparkle at 0.015. Gated by the SFX toggle;
+       master mute still applies on top. */
     judgment(kind) {
-      if (kind === "PERFECT") { tone(1568, 0.18, "sine", 0.22); tone(2093, 0.24, "sine", 0.16, null, 0.04); }
-      else if (kind === "GREAT") tone(1174, 0.16, "sine", 0.18);
-      else tone(880, 0.12, "sine", 0.13);
+      if (!sfxEnabled) return;
+      if (kind === "PERFECT") { tick(0.05, 0.05, 6500); tone(2093, 0.14, "sine", 0.015); }
+      else if (kind === "GREAT") tick(0.04, 0.045, 5500);
+      else tick(0.03, 0.04, 4200);
     },
-    hitMeteor() { tone(160, 0.35, "sawtooth", 0.22, 55); tone(90, 0.4, "square", 0.12, 40, 0.02); },
-    miss() { tone(320, 0.18, "sine", 0.10, 180); },
+    hitMeteor(soft) {
+      if (soft) { if (sfxEnabled) tone(110, 0.16, "sine", 0.05, 60); return; }
+      tone(160, 0.35, "sawtooth", 0.22, 55); tone(90, 0.4, "square", 0.12, 40, 0.02);
+    },
+    miss() { if (sfxEnabled) tone(140, 0.12, "sine", 0.03, 90); },
     countTick(final) { tone(final ? 1046 : 587, final ? 0.4 : 0.15, "triangle", 0.25); },
     gameOver(newBest) { [523, 659, 784, newBest ? 1046 : 659].forEach((f, i) =>
       tone(f, 0.32, "triangle", 0.24, null, i * 0.13)); },
@@ -409,7 +441,7 @@ function sessionSeconds() { return mode === "rhythm" ? Music.sessionSeconds() : 
 const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4 };
 let state = State.TITLE;
 let mode = "classic"; /* "classic" | "rhythm" */
-let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 }, difficulty: "normal", song: 0 };
+let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 }, difficulty: "normal", song: 0, sfx: true };
 let score = 0, combo = 0, bestCombo = 0, caught = 0;
 let timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, shake = 0, flash = 0;
 let lastWholeSecond = GAME_SECONDS;
@@ -448,7 +480,7 @@ function refreshLaneHeld() {
 }
 function best() { return mode === "rhythm" ? bests.rhythm[difficulty] : bests.classic; }
 function persistPrefs() {
-  bests.difficulty = difficulty; bests.song = selectedSong;
+  bests.difficulty = difficulty; bests.song = selectedSong; bests.sfx = Sound.isSfx();
   Platform.saveBests(bests);
 }
 
@@ -646,14 +678,15 @@ function catchStar(it, ix, iy, judgeKind) {
       age: 0 };
     Sound.judgment(judgeKind);
   }
-  if (it.type === "gold") Sound.catchGold(); else if (!judgeKind) Sound.catchStar(combo);
+  /* Classic chimes only; rhythm gold stars get the soft judgment tick. */
+  if (!judgeKind) { if (it.type === "gold") Sound.catchGold(); else Sound.catchStar(combo); }
 }
 function hitMeteor(ix, iy) {
   combo = 0; fever = false; shake = 9; flash = 0.55;
   score = Math.max(0, score - 30);
   burst(ix, iy, 26, "#8b93b8");
   floater(ix, iy - 26 * unit, "-30", "#ff8f8f", 24);
-  Sound.hitMeteor();
+  Sound.hitMeteor(mode === "rhythm");
 }
 function missStar(ix, judge) {
   if (judge) {
@@ -1080,6 +1113,7 @@ function pillButton(label, cx, cy, w, h, now, pulse) {
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
 let classicButton = null, rhythmButton = null, againButton = null, menuButton = null, shareButton = null;
+let sfxButton = null;
 let diffButtons = {}, songRows = [];
 function smallPill(label, cx, cy, w, h, selected, dim) {
   ctx.save();
@@ -1174,6 +1208,9 @@ function draw(now) {
     rhythmButton  = pillButton("RHYTHM ♪", cx + bw2 / 2 + gap / 2, H * 0.295, bw2, 54 * unit, now, mode === "rhythm");
     /* Difficulty select (rhythm) */
     text("DIFFICULTY", cx, H * 0.365, 14, "rgba(255,255,255,.55)", 800);
+    sfxButton = smallPill(Sound.isSfx() ? "SFX ON" : "SFX OFF",
+                          cx + Math.min(235 * unit, W * 0.36), H * 0.365,
+                          104 * unit, 34 * unit, Sound.isSfx(), false);
     diffButtons = {};
     ["easy", "normal", "hard", "expert"].forEach((d, i) => {
       diffButtons[d] = smallPill(DIFFS[d].label, cx + (i - 1.5) * 112 * unit, H * 0.405,
@@ -1273,7 +1310,12 @@ function hitButton(btn, x, y) {
 function press(x, y) {
   Sound.unlock();
   if (state === State.TITLE) {
-    if (hitButton(classicButton, x, y)) { mode = "classic"; startGame("classic"); }
+    if (hitButton(sfxButton, x, y)) {
+      Sound.setSfx(!Sound.isSfx());
+      if (Sound.isSfx()) Sound.judgment("GREAT"); /* soft preview tick */
+      persistPrefs(); return;
+    }
+    else if (hitButton(classicButton, x, y)) { mode = "classic"; startGame("classic"); }
     else if (hitButton(rhythmButton, x, y)) {
       if (songPlayable(SONGS[selectedSong])) { mode = "rhythm"; startGame("rhythm"); }
     } else {
@@ -1387,10 +1429,11 @@ Music.setSong(SONGS[selectedSong]);
 Platform.loadBests().then(v => {
   bests = v;
   difficulty = v.difficulty;
+  Sound.setSfx(v.sfx !== false);
   if (SONGS[v.song] && songPlayable(SONGS[v.song])) selectedSong = v.song;
   Music.setSong(SONGS[selectedSong]);
 });
-window.__starlightTest = { buildChart, SONGS, DIFFS, LANES,
+window.__starlightTest = { buildChart, SONGS, DIFFS, LANES, Sound, press, draw,
   tapCatchAt, Music, judgeKind, gradeFor, accuracy, shareText, updateRhythm,
   laneFromX, laneCenterX, laneField,
   _setupRhythm(diff, testItems, lane) {

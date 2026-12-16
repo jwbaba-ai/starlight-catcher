@@ -128,3 +128,10 @@ NORMAL: occasional off-beats in second half (~104 notes). EASY unchanged (~53 no
   (41 stars), NORMAL ~100 (85 stars, ~4 doubles, ~5 holds), HARD ~207
   (174 stars, ~16 doubles, ~7 holds), EXPERT ~271 (219 stars,
   ~21 doubles, ~9 holds); meteors 9/15/34/52 respectively.
+- Rhythm tap SFX softened (playtester feedback: chimes clashed with the
+  song): judgments are now short high-passed noise ticks (peak gain
+  PERFECT 0.05 / GREAT 0.04 / GOOD 0.03 vs music bus 0.9; PERFECT adds
+  a 0.015 sparkle), MISS is a 0.03 low thud, rhythm meteor hit a muted
+  0.05 dull tone. Title-screen SFX ON/OFF toggle, persisted in save
+  data (`sfx`, default on); master mute still applies. Classic sounds
+  unchanged.
