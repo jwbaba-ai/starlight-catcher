@@ -101,3 +101,30 @@ NORMAL: occasional off-beats in second half (~104 notes). EASY unchanged (~53 no
 - SHARE SCORE button: shares a generated score-card image + text where
   supported (navigator.share/canShare files), else text share, else
   clipboard copy with "Copied!" feedback.
+
+## Piano-Tiles lane redesign (2026-12-16)
+- Rhythm mode is now 4 vertical lanes (Piano Tiles style): tap/click the
+  lane or press D F J K / 1-4 as a star crosses the judgment line. No
+  lantern dragging in rhythm mode; the lantern sits at the line and
+  glides to the most recently tapped lane, flaring on PERFECT.
+- Mobile portrait: lane field fills the width. Desktop: centered lane
+  column with D F J K hints under the receptors.
+- Chart fairness: simultaneous notes max 2 lanes (EASY none, NORMAL
+  second half only, HARD/EXPERT throughout); same-lane notes at least
+  0.5 beats apart on NORMAL+ (16th bursts alternate lanes); rapid
+  (<=1/4 beat) transitions move at most 2 lanes from any lane tapped
+  at the previous beat, including both lanes of a double.
+- Meteors fall in a lane with a red danger ring: tapping that lane
+  while the meteor is in the judgment window costs combo/-30; letting
+  it pass is safe.
+- Hold notes (NORMAL+): long star trails — tap the head on the beat
+  and keep the lane held until the tail for a HOLD bonus (+30, x2 in
+  FEVER) and +1 combo; releasing early breaks the hold (combo lost).
+  Hold lane is reserved in chart generation until tail + 0.5 beat.
+- Retained: song select, difficulties incl. EXPERT, judgment windows,
+  FEVER, grade, score sharing, per-difficulty bests. Classic mode
+  unchanged (lantern drag catching). Space/P pauses in rhythm mode.
+- Avg chart size at 92 BPM / 75 s (300 generations): EASY ~50 notes
+  (41 stars), NORMAL ~100 (85 stars, ~4 doubles, ~5 holds), HARD ~207
+  (174 stars, ~16 doubles, ~7 holds), EXPERT ~271 (219 stars,
+  ~21 doubles, ~9 holds); meteors 9/15/34/52 respectively.

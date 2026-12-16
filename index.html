@@ -31,11 +31,13 @@
 "use strict";
 /* Starlight Catcher — original casual mini-game.
    Classic: catch falling stars in your lantern, dodge dark meteors.
-   Rhythm:  stars land on the beat of "경로 재탐색" by YUSIMHI
-            (92 BPM, 75 s excerpt); arrive on time for
-            PERFECT / GREAT / GOOD judgments. Tap / click / Space
-            on the beat to catch; positioning alone is not enough. A synthesized track
-            is the fallback if the song file cannot load.
+   Rhythm:  Piano-Tiles style. Starlight notes fall down 4 lanes to
+            "경로 재탐색" by YUSIMHI (92 BPM, 75 s excerpt); tap the
+            lane (touch / click / D F J K / 1-4) as a star crosses
+            the judgment line for PERFECT / GREAT / GOOD. Hold long
+            star trails; never tap a meteor lane. The lantern glides
+            to the last tapped lane. A synthesized track is the
+            fallback if the song file cannot load.
    Classic is 60 seconds. Combos multiply your score. */
 
 /* ---------- Playables SDK abstraction ---------- */
@@ -230,28 +232,31 @@ const SONGS = [
 /* All difficulty tuning lives in this table.
    Density ranges interpolate [start, end] over the song; offBeat/sixteenth
    only appear after their *From fraction. Windows are seconds either side
-   of the beat; good doubles as the outer judgment window. */
+   of the beat; good doubles as the outer judgment window. pairChance is
+   the simultaneous-double rate (EASY: none; NORMAL: second half only);
+   holdChance turns on-beat stars into hold trails (NORMAL and up);
+   minSameLane is the minimum beats between two notes in one lane. */
 const DIFFS = {
   easy:   { label: "EASY",   step: 2,    onBeat: [0.92, 0.98], offBeat: null,         offBeatFrom: 1,
             sixteenth: null,        sixteenthFrom: 1,
             windows: { perfect: 0.060, great: 0.140, good: 0.250 },
-            fallBeats: 4,   catchHalf: 64, magnetRange: 135, magnetRate: 7,
-            pairFrom: 0.45, pairChance: 0.14, meteor: [0.10, 0.24] },
+            fallBeats: 4,   pairFrom: 1,    pairChance: 0,    meteor: [0.10, 0.24],
+            holdChance: 0,    holdFrom: 1,    minSameLane: 1 },
   normal: { label: "NORMAL", step: 0.5,  onBeat: [0.70, 0.92], offBeat: [0.00, 0.30], offBeatFrom: 0.5,
             sixteenth: null,        sixteenthFrom: 1,
             windows: { perfect: 0.060, great: 0.140, good: 0.250 },
-            fallBeats: 3.5, catchHalf: 64, magnetRange: 120, magnetRate: 6,
-            pairFrom: 0.40, pairChance: 0.18, meteor: [0.10, 0.20] },
+            fallBeats: 3.5, pairFrom: 0.5,  pairChance: 0.12, meteor: [0.10, 0.20],
+            holdChance: 0.10, holdFrom: 0.25, minSameLane: 0.5 },
   hard:   { label: "HARD",   step: 0.25, onBeat: [0.85, 1.00], offBeat: [0.45, 0.75], offBeatFrom: 0,
             sixteenth: [0.00, 0.45], sixteenthFrom: 0.55,
             windows: { perfect: 0.045, great: 0.090, good: 0.150 },
-            fallBeats: 2.5, catchHalf: 56, magnetRange: 80,  magnetRate: 3.5,
-            pairFrom: 0.25, pairChance: 0.30, meteor: [0.12, 0.22] },
+            fallBeats: 2.5, pairFrom: 0.25, pairChance: 0.30, meteor: [0.12, 0.22],
+            holdChance: 0.12, holdFrom: 0.2,  minSameLane: 0.5 },
   expert: { label: "EXPERT", step: 0.25, onBeat: [0.95, 1.00], offBeat: [0.65, 0.90], offBeatFrom: 0,
             sixteenth: [0.15, 0.65], sixteenthFrom: 0.35,
             windows: { perfect: 0.035, great: 0.075, good: 0.130 },
-            fallBeats: 2,   catchHalf: 48, magnetRange: 0,   magnetRate: 0,
-            pairFrom: 0.15, pairChance: 0.38, meteor: [0.14, 0.26] }
+            fallBeats: 2,   pairFrom: 0.15, pairChance: 0.38, meteor: [0.14, 0.26],
+            holdChance: 0.14, holdFrom: 0.15, minSameLane: 0.5 }
 };
 let selectedSong = 0, difficulty = "normal";
 const songPlayable = sg => !!sg.src;
@@ -419,6 +424,28 @@ const keys = { left: false, right: false };
 let pointerActive = false;
 const CATCH_Y_FRAC = 0.82;
 const diffParams = () => DIFFS[difficulty]; /* per-difficulty tuning (DIFFS) */
+/* Rhythm lanes (Piano-Tiles style): 4 vertical lanes. On narrow screens
+   the field fills the width (large tap targets); on desktop it is a
+   centered column. The lantern glides to the last tapped lane. */
+const LANES = 4;
+let lanternLane = 1;
+let laneFlash = [0, 1, 2, 3].map(() => ({ age: 9, color: "#ffffff" }));
+let laneHeld = [false, false, false, false];
+const lanePointers = new Map(); /* pointerId -> lane */
+const laneKeys = new Set();     /* lanes held via keyboard */
+function laneField() {
+  const w = W < 720 ? W : Math.min(W * 0.58, 640);
+  return { x0: (W - w) / 2, w, laneW: w / LANES };
+}
+function laneCenterX(lane) { const f = laneField(); return f.x0 + f.laneW * (lane + 0.5); }
+function laneFromX(x) {
+  const f = laneField();
+  return Math.max(0, Math.min(LANES - 1, Math.floor((x - f.x0) / f.laneW)));
+}
+function refreshLaneHeld() {
+  const fromPointers = new Set(lanePointers.values());
+  laneHeld = [0, 1, 2, 3].map(l => laneKeys.has(l) || fromPointers.has(l));
+}
 function best() { return mode === "rhythm" ? bests.rhythm[difficulty] : bests.classic; }
 function persistPrefs() {
   bests.difficulty = difficulty; bests.song = selectedSong;
@@ -447,6 +474,9 @@ function resetGame() {
   judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
   lastJudgment = null;
   lantern.x = 0.5; lantern.tx = 0.5; lantern.tilt = 0; lantern.glow = 0;
+  lanternLane = 1;
+  laneFlash = [0, 1, 2, 3].map(() => ({ age: 9, color: "#ffffff" }));
+  lanePointers.clear(); laneKeys.clear(); refreshLaneHeld();
 }
 let startToken = 0;
 async function startGame(m) {
@@ -497,25 +527,46 @@ function spawnItem() {
     r: (type === "meteor" ? 21 : type === "gold" ? 17 : 15) * unit
   });
 }
-/* Rhythm chart: notes whose target beat is when they cross the catch line.
-   Fairness: the lantern's conservative max speed is 0.85 of screen width
-   per second (keyboard is 1.15; pointer is faster). A note pair is only
-   placed if the lantern can cover the gap between catch zones within
-   the time between beats plus judgment-window slack. Simultaneous
-   stars sit within 0.10 width of each other, inside one catch diameter,
-   so a single lantern position catches both. */
-const LANTERN_MAX_SPEED = 0.85;   /* screen widths per second, conservative */
-const CATCH_ZONE = 0.12;          /* two catch half-widths, conservative frac */
-function maxJumpFor(dtSec, slackSec) {
-  if (dtSec <= 0) return 0.10;    /* simultaneous: one position catches both */
-  return Math.min(0.80, CATCH_ZONE + LANTERN_MAX_SPEED * (dtSec + (slackSec == null ? 0.30 : slackSec)));
-}
+/* Rhythm chart (4 lanes): notes whose target beat is when they cross
+   the judgment line. Fairness rules:
+   - simultaneous notes: max 2 lanes, and only where DIFFS allows
+     (EASY never, NORMAL second half, HARD/EXPERT throughout);
+   - same-lane notes are at least diff.minSameLane beats apart, so
+     16th bursts always alternate lanes (no inhuman same-lane repeats);
+   - rapid transitions (<= 1/4 beat apart) move at most 2 lanes;
+   - a hold trail reserves its lane until its tail plus a half beat;
+   - meteors never share a lane+beat with a star. */
 function buildChart(diffKey, bpm, seconds) {
   const diff = DIFFS[diffKey || difficulty];
   const beatSec = 60 / (bpm || Music.BPM);
   const totalBeats = (seconds || sessionSeconds()) / beatSec;
   const notes = [];
-  let prevX = 0.5, prevBeat = 4;
+  const lastLaneBeat = [-Infinity, -Infinity, -Infinity, -Infinity];
+  const laneBusyUntil = [-Infinity, -Infinity, -Infinity, -Infinity];
+  let prevLanes = [], prevBeat = -Infinity; /* lanes tapped at prev star beat */
+  function laneCandidates(beat, exclude) {
+    const out = [];
+    for (let l = 0; l < LANES; l++) {
+      if (exclude && exclude.includes(l)) continue;
+      if (beat - lastLaneBeat[l] < diff.minSameLane - 1e-9) continue;
+      if (beat < laneBusyUntil[l] - 1e-9) continue;
+      if (prevLanes.length && beat > prevBeat && beat - prevBeat <= 0.25 + 1e-9 &&
+          Math.min(...prevLanes.map(pl => Math.abs(l - pl))) > 2) continue;
+      out.push(l);
+    }
+    return out;
+  }
+  function pickLane(cands) {
+    if (!cands.length) return -1;
+    let total = 0;
+    const weights = cands.map(l => {
+      const w = prevLanes.includes(l) ? 0.35 : 1; /* discourage monotony */
+      total += w; return w;
+    });
+    let r = Math.random() * total;
+    for (let i = 0; i < cands.length; i++) { r -= weights[i]; if (r <= 0) return cands[i]; }
+    return cands[cands.length - 1];
+  }
   for (let beat = 8; beat <= totalBeats - 4; beat += diff.step) {
     const t = beat / totalBeats;
     const frac = beat - Math.floor(beat);
@@ -529,27 +580,37 @@ function buildChart(diffKey, bpm, seconds) {
     const meteorChance = diff.meteor[0] + (diff.meteor[1] - diff.meteor[0]) * t;
     const roll = Math.random();
     const type = roll < meteorChance ? "meteor" : (roll < meteorChance + 0.07 ? "gold" : "star");
-    const maxJump = maxJumpFor((beat - prevBeat) * beatSec, diff.windows.good);
-    let x = 0.08 + Math.random() * 0.84;
-    x = Math.max(prevX - maxJump, Math.min(prevX + maxJump, x));
-    x = Math.max(0.06, Math.min(0.94, x));
-    const prevXBefore = prevX, prevBeatBefore = prevBeat;
-    notes.push({ type, x, targetBeat: beat });
-    if (type !== "meteor") { prevX = x; prevBeat = beat; }
-    /* Occasional simultaneous pair, close enough for one lantern.
-       The pair midpoint must also be reachable from the previous note. */
-    if (type === "star" && onBeat && t > diff.pairFrom && Math.random() < diff.pairChance) {
-      const dir = x < 0.5 ? 1 : -1;
-      const x2 = Math.max(0.06, Math.min(0.94, x + dir * (0.06 + Math.random() * 0.04)));
-      const mid = (x + x2) / 2;
-      if (Math.abs(mid - prevXBefore) <=
-          maxJumpFor((beat - prevBeatBefore) * beatSec, diff.windows.good)) {
-        notes.push({ type: "star", x: x2, targetBeat: beat });
-        prevX = mid; prevBeat = beat;
+    const lane = pickLane(laneCandidates(beat, null));
+    if (lane < 0) continue;
+    if (type === "meteor") {
+      notes.push({ type, lane, targetBeat: beat, holdBeats: 0 });
+      lastLaneBeat[lane] = beat; /* keep stars out of this lane briefly */
+      continue;
+    }
+    /* Hold trail: on-beat stars only, NORMAL and up. */
+    let holdBeats = 0;
+    if (type === "star" && onBeat && diff.holdChance > 0 && t >= diff.holdFrom &&
+        Math.random() < diff.holdChance) {
+      holdBeats = diff === DIFFS.normal ? 1 : (Math.random() < 0.5 ? 1 : 1.5);
+      if (beat + holdBeats > totalBeats - 4) holdBeats = 0;
+    }
+    notes.push({ type, lane, targetBeat: beat, holdBeats });
+    lastLaneBeat[lane] = beat;
+    if (holdBeats > 0) laneBusyUntil[lane] = beat + holdBeats + 0.5;
+    const slotLanes = [lane];
+    /* Simultaneous double: a second lane, same beat. */
+    if (type === "star" && holdBeats === 0 && onBeat && t > diff.pairFrom &&
+        Math.random() < diff.pairChance) {
+      const lane2 = pickLane(laneCandidates(beat, [lane]));
+      if (lane2 >= 0) {
+        notes.push({ type: "star", lane: lane2, targetBeat: beat, holdBeats: 0 });
+        lastLaneBeat[lane2] = beat;
+        slotLanes.push(lane2);
       }
     }
+    prevLanes = slotLanes; prevBeat = beat;
   }
-  return notes.sort((a, b) => a.targetBeat - b.targetBeat);
+  return notes.sort((a, b) => a.targetBeat - b.targetBeat || a.lane - b.lane);
 }
 function burst(x, y, count, color) {
   for (let i = 0; i < count; i++) {
@@ -565,19 +626,19 @@ function catchStar(it, ix, iy, judgeKind) {
   combo++; bestCombo = Math.max(bestCombo, combo); caught++;
   if (judgeKind && !fever && combo >= 20) {
     fever = true;
-    floater(lantern.x * W, H * CATCH_Y_FRAC - 130 * unit, "FEVER!  x2", "#ffb3e2", 34);
-    burst(lantern.x * W, H * CATCH_Y_FRAC, 36, "#ffb3e2");
+    floater(ix, H * CATCH_Y_FRAC - 130 * unit, "FEVER!  x2", "#ffb3e2", 34);
+    burst(ix, H * CATCH_Y_FRAC, 36, "#ffb3e2");
   }
   const mult = (1 + Math.floor(combo / 5)) * (fever ? 2 : 1);
   const bonus = judgeKind === "PERFECT" ? 20 : judgeKind === "GREAT" ? 10 : 0;
   const gained = (it.type === "gold" ? 50 : 10) * mult + bonus;
   score += gained; lantern.glow = judgeKind === "PERFECT" ? 1.7 : 1;
   if (judgeKind === "PERFECT")
-    flares.push({ x: lantern.x * W, y: H * CATCH_Y_FRAC, age: 0 });
+    flares.push({ x: ix, y: iy, age: 0 });
   burst(ix, iy, it.type === "gold" ? 30 : 16, it.type === "gold" ? "#ffe9a3" : "#ffd76a");
   floater(ix, iy - 26 * unit, "+" + gained + (mult > 1 ? "  x" + mult : ""),
           it.type === "gold" ? "#ffe9a3" : "#ffffff", it.type === "gold" ? 27 : 22);
-  if (combo % 5 === 0) floater(lantern.x * W, H * CATCH_Y_FRAC - 86 * unit, "COMBO " + combo + "!", "#ffd76a", 30);
+  if (combo % 5 === 0) floater(ix, H * CATCH_Y_FRAC - 86 * unit, "COMBO " + combo + "!", "#ffd76a", 30);
   if (judgeKind) {
     judgments[judgeKind]++;
     lastJudgment = { text: judgeKind,
@@ -607,9 +668,15 @@ function missStar(ix, judge) {
 
 /* ---------- Update ---------- */
 function update(dt) {
-  if (keys.left)  lantern.tx -= 1.15 * dt;
-  if (keys.right) lantern.tx += 1.15 * dt;
-  lantern.tx = Math.max(0.04, Math.min(0.96, lantern.tx));
+  if (mode === "classic") {
+    if (keys.left)  lantern.tx -= 1.15 * dt;
+    if (keys.right) lantern.tx += 1.15 * dt;
+    lantern.tx = Math.max(0.04, Math.min(0.96, lantern.tx));
+  } else if (W > 0) {
+    /* Rhythm: lantern glides to the most recently tapped lane. */
+    lantern.tx = state === State.TITLE ? 0.5 : laneCenterX(lanternLane) / W;
+  }
+  for (const f of laneFlash) f.age += dt;
   const prevX = lantern.x;
   lantern.x += (lantern.tx - lantern.x) * Math.min(1, dt * 14);
   lantern.tilt += (((lantern.x - prevX) / Math.max(dt, 0.001)) * 0.10 - lantern.tilt) * Math.min(1, dt * 8);
@@ -664,40 +731,52 @@ function judgeKind(errSec) {
   const a = Math.abs(errSec), w = diffParams().windows;
   return a <= w.perfect ? "PERFECT" : a <= w.great ? "GREAT" : "GOOD";
 }
-/* Tap catch: positioning alone never catches in rhythm mode. A tap
-   (touch / click / Space) catches every star sharing the closest
-   in-window target beat (so a simultaneous pair is one tap) provided
-   each is within catch radius of the lantern. Judged at press time
-   for low latency. Empty tap: small pulse, no penalty. */
-function tapCatchAt(beat) {
+/* Lane tap: tapping a lane catches the closest in-window star in that
+   lane; tap timing sets the judgment. Tapping a lane whose meteor is
+   in the window is a penalty; letting meteors pass is safe. Empty or
+   wrong-lane taps only flash the lane. Judged at press time. */
+function tapCatchAt(beat, lane) {
   if (state !== State.PLAYING || mode !== "rhythm") return 0;
-  const diff = diffParams(), judgeWindow = diff.windows.good;
-  const catchHalf = diff.catchHalf * unit, lx = lantern.x * W, catchY = H * CATCH_Y_FRAC;
-  const cands = [];
+  if (lane == null || lane < 0 || lane >= LANES) return 0;
+  lanternLane = lane;
+  const judgeWindow = diffParams().windows.good;
+  const ix = laneCenterX(lane), catchY = H * CATCH_Y_FRAC;
+  let bestStar = null, bestMeteor = null;
   for (const it of items) {
-    if (it.done || it.type === "meteor") continue;
+    if (it.done || it.lane !== lane || it.headCaught) continue;
     const err = (beat - it.targetBeat) * Music.BEAT;
-    if (Math.abs(err) <= judgeWindow && Math.abs(it.x * W - lx) < catchHalf)
-      cands.push({ it, err });
+    if (Math.abs(err) > judgeWindow) continue;
+    if (it.type === "meteor") {
+      if (!bestMeteor || Math.abs(err) < Math.abs(bestMeteor.err)) bestMeteor = { it, err };
+    } else if (!bestStar || Math.abs(err) < Math.abs(bestStar.err)) bestStar = { it, err };
   }
-  if (!cands.length) {
-    flares.push({ x: lx, y: catchY, age: 0, small: true });
-    lantern.glow = Math.max(lantern.glow, 0.35);
+  if (bestMeteor && (!bestStar || Math.abs(bestMeteor.err) < Math.abs(bestStar.err))) {
+    bestMeteor.it.done = true;
+    laneFlash[lane] = { age: 0, color: "#ff8f8f" };
+    hitMeteor(ix, catchY);
+    items = items.filter(it => !it.done);
+    return -1;
+  }
+  if (!bestStar) {
+    laneFlash[lane] = { age: 0, color: "rgba(255,255,255,.6)" };
+    flares.push({ x: ix, y: catchY, age: 0, small: true });
     return 0;
   }
-  cands.sort((a, b) => Math.abs(a.err) - Math.abs(b.err));
-  const targetBeat = cands[0].it.targetBeat;
-  let n = 0;
-  for (const c of cands) {
-    if (c.it.targetBeat !== targetBeat) continue;
-    c.it.done = true;
-    catchStar(c.it, c.it.x * W, catchY, judgeKind(c.err));
-    n++;
+  const kind = judgeKind(bestStar.err);
+  laneFlash[lane] = { age: 0,
+    color: kind === "PERFECT" ? "#ffe9a3" : kind === "GREAT" ? "#9be7ff" : "#ffffff" };
+  const it = bestStar.it;
+  if (it.holdBeats > 0) {
+    it.headCaught = true; it.holding = true; it.holdStartBeat = beat;
+    catchStar(it, ix, catchY, kind); /* head judgment; trail must be held */
+  } else {
+    it.done = true;
+    catchStar(it, ix, catchY, kind);
+    items = items.filter(x => !x.done);
   }
-  items = items.filter(it => !it.done);
-  return n;
+  return 1;
 }
-function tapCatch() { return tapCatchAt(Music.beatNow()); }
+function tapCatch(lane) { return tapCatchAt(Music.beatNow(), lane); }
 function accuracy() {
   const total = judgments.PERFECT + judgments.GREAT + judgments.GOOD + judgments.MISS;
   if (!total) return 0;
@@ -785,38 +864,46 @@ function updateRhythm(dt) {
   tickTimer();
   if (beat >= sessionSeconds() / Music.BEAT) { endGame(); return; }
   const diff = diffParams(), fallBeats = diff.fallBeats, judgeWindow = diff.windows.good;
+  const catchY = H * CATCH_Y_FRAC;
   /* Spawn notes fallBeats before their target beat. */
   while (chartIdx < chart.length && chart[chartIdx].targetBeat - fallBeats <= beat) {
     const n = chart[chartIdx++];
-    items.push({ type: n.type, x: n.x, targetBeat: n.targetBeat, y: -0.05,
-      sway: 0, swayAmp: 0, rot: 0, vr: 1.2, alignedPrev: false, prevErr: -Infinity,
+    items.push({ type: n.type, lane: n.lane, targetBeat: n.targetBeat,
+      holdBeats: n.holdBeats || 0, headCaught: false, holding: false,
+      holdDone: false, holdBroken: false, holdStartBeat: 0, y: -0.05,
+      sway: 0, swayAmp: 0, rot: 0, vr: 1.2,
       r: (n.type === "meteor" ? 21 : n.type === "gold" ? 17 : 15) * unit });
   }
-  const catchY = H * CATCH_Y_FRAC, catchHalf = diff.catchHalf * unit, lx = lantern.x * W;
   for (const it of items) {
     /* Position is a pure function of the audio clock: exact beat sync. */
     const prog = (beat - (it.targetBeat - fallBeats)) / fallBeats;
     it.y = -0.05 + (CATCH_Y_FRAC + 0.05) * prog;
     it.rot += it.vr * 0.016;
+    if (it.done) continue;
     const err = (beat - it.targetBeat) * Music.BEAT; /* seconds from the beat */
-    /* Magnet: inside the judgment window, nearby stars drift to the lantern. */
-    if (!it.done && it.type !== "meteor" && Math.abs(err) <= judgeWindow &&
-        Math.abs(it.x - lantern.x) * W < diff.magnetRange * unit)
-      it.x += (lantern.x - it.x) * Math.min(1, dt * diff.magnetRate);
-    const ix = it.x * W, iy = it.y * H;
-    const aligned = Math.abs(ix - lx) < catchHalf;
-    if (!it.done) {
-      if (it.type === "meteor") {
-        if (aligned && Math.abs(err) <= judgeWindow &&
-            (it.prevErr < 0 && err >= 0 || !it.alignedPrev)) {
-          it.done = true; hitMeteor(ix, catchY);
-        } else if (err > judgeWindow) it.done = true; /* dodged */
-      } else if (err > judgeWindow) { /* uncaught by tap = MISS */
-        it.done = true; missStar(ix, true);
+    const ix = laneCenterX(it.lane);
+    if (it.type === "meteor") {
+      if (err > judgeWindow) it.done = true; /* dodged: safe */
+    } else if (it.holdBeats > 0 && it.headCaught) {
+      const tailBeat = it.targetBeat + it.holdBeats;
+      if (beat >= tailBeat - 0.05 / Music.BEAT) {
+        it.done = true; it.holdDone = true; it.holding = false;
+        combo++; bestCombo = Math.max(bestCombo, combo);
+        const bonus = 30 * (fever ? 2 : 1);
+        score += bonus; lantern.glow = Math.max(lantern.glow, 1.2);
+        burst(ix, catchY, 24, "#ffb3e2");
+        floater(ix, catchY - 40 * unit, "HOLD +" + bonus, "#ffb3e2", 24);
+        Sound.judgment("GREAT");
+      } else if (!laneHeld[it.lane] &&
+                 (beat - it.holdStartBeat) * Music.BEAT > 0.12) {
+        it.done = true; it.holdBroken = true; it.holding = false;
+        combo = 0; fever = false;
+        floater(ix, catchY - 40 * unit, "hold lost", "rgba(255,255,255,.7)", 19);
+        Sound.miss();
       }
+    } else if (err > judgeWindow) { /* uncaught = MISS */
+      it.done = true; missStar(ix, true);
     }
-    it.alignedPrev = aligned;
-    it.prevErr = err;
   }
   items = items.filter(it => !it.done);
 }
@@ -859,9 +946,9 @@ function drawMeteor(x, y, r, rot) {
   ctx.beginPath(); ctx.arc(r * 0.35, r * 0.3, r * 0.12, 0, Math.PI * 2); ctx.fill();
   ctx.restore();
 }
-function drawLantern(now) {
+function drawLantern(now, scale) {
   const x = lantern.x * W, y = H * CATCH_Y_FRAC + Math.sin(now / 480) * 4 * unit;
-  ctx.save(); ctx.translate(x, y); ctx.rotate(lantern.tilt);
+  ctx.save(); ctx.translate(x, y); ctx.rotate(lantern.tilt); ctx.scale(scale || 1, scale || 1);
   const glowR = (86 + lantern.glow * 70 + (fever ? 46 + Math.sin(now / 130) * 10 : 0) +
                  Math.sin(now / 300) * 6) * unit;
   const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, glowR);
@@ -922,23 +1009,50 @@ function drawBackdrop(now) {
     ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
   });
 }
-/* Rhythm: catch line + expanding beat pulse ring at the lantern. */
-function drawBeatGuide() {
+/* Rhythm lane field: columns, judgment line, receptors, key hints.
+   The line brightens on the beat; tapped lanes flash. */
+function drawLaneField(now) {
+  const f = laneField(), catchY = H * CATCH_Y_FRAC;
   const beat = Music.beatNow();
   const phase = beat - Math.floor(beat); /* 0 on the beat */
-  const catchY = H * CATCH_Y_FRAC;
   ctx.save();
-  ctx.strokeStyle = "rgba(255,215,106," + (0.16 + 0.30 * (1 - phase)).toFixed(3) + ")";
-  ctx.lineWidth = 2 * unit;
-  ctx.setLineDash([10 * unit, 8 * unit]);
-  ctx.beginPath(); ctx.moveTo(W * 0.03, catchY); ctx.lineTo(W * 0.97, catchY); ctx.stroke();
-  ctx.setLineDash([]);
-  const lx = lantern.x * W;
-  ctx.strokeStyle = "rgba(255,233,163," + (0.55 * (1 - phase)).toFixed(3) + ")";
+  for (let l = 0; l < LANES; l++) {
+    const lx = f.x0 + f.laneW * l;
+    ctx.fillStyle = l % 2 === 0 ? "rgba(255,255,255,.045)" : "rgba(255,255,255,.015)";
+    ctx.fillRect(lx, 0, f.laneW, H);
+    const flashAge = laneFlash[l].age;
+    if (flashAge < 0.28) {
+      ctx.globalAlpha = 0.30 * (1 - flashAge / 0.28);
+      ctx.fillStyle = laneFlash[l].color;
+      ctx.fillRect(lx, catchY - H * 0.30, f.laneW, H * 0.30 + 60 * unit);
+      ctx.globalAlpha = 1;
+    }
+    if (laneHeld[l] && state === State.PLAYING) {
+      ctx.fillStyle = "rgba(255,215,106,.10)";
+      ctx.fillRect(lx, 0, f.laneW, H);
+    }
+  }
+  ctx.strokeStyle = "rgba(255,255,255,.14)"; ctx.lineWidth = 1.5 * unit;
+  for (let l = 0; l <= LANES; l++) {
+    ctx.beginPath();
+    ctx.moveTo(f.x0 + f.laneW * l, 0); ctx.lineTo(f.x0 + f.laneW * l, H);
+    ctx.stroke();
+  }
+  /* Judgment line */
+  ctx.strokeStyle = "rgba(255,215,106," + (0.45 + 0.45 * (1 - phase)).toFixed(3) + ")";
   ctx.lineWidth = 3 * unit;
-  ctx.beginPath();
-  ctx.arc(lx, catchY, (34 + phase * 64) * unit, 0, Math.PI * 2);
-  ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(f.x0, catchY); ctx.lineTo(f.x0 + f.w, catchY); ctx.stroke();
+  /* Receptors */
+  for (let l = 0; l < LANES; l++) {
+    const cxr = laneCenterX(l);
+    const r = Math.min(34 * unit, f.laneW * 0.34);
+    const flashAge = laneFlash[l].age;
+    ctx.strokeStyle = flashAge < 0.28 ? laneFlash[l].color : "rgba(255,233,163,.75)";
+    ctx.lineWidth = (flashAge < 0.28 ? 4.5 : 2.5) * unit;
+    ctx.beginPath(); ctx.arc(cxr, catchY, r, 0, Math.PI * 2); ctx.stroke();
+    if (W >= 720) /* keyboard hints on desktop */
+      text("DFJK"[l], cxr, catchY + 52 * unit, 17, "rgba(255,255,255,.55)", 800);
+  }
   ctx.restore();
 }
 function text(str, x, y, size, color, weight) {
@@ -983,25 +1097,44 @@ function draw(now) {
   if (shake > 0.2)
     ctx.translate((Math.random() - 0.5) * shake * unit, (Math.random() - 0.5) * shake * unit);
   drawBackdrop(now);
-  if (mode === "rhythm" && (state === State.PLAYING || state === State.PAUSED)) drawBeatGuide();
+  const rhythmPlay = mode === "rhythm" && (state === State.PLAYING || state === State.PAUSED);
+  if (rhythmPlay) { drawLaneField(now); drawLantern(now, 0.72); }
   for (const it of items) {
-    const ix = (it.x + Math.sin(it.sway) * it.swayAmp) * W, iy = it.y * H;
-    if (mode === "rhythm" && it.type !== "meteor") {
-      /* Approach ring shrinks onto the star exactly on its beat. */
-      const beatsLeft = it.targetBeat - Music.beatNow();
-      if (beatsLeft > 0 && beatsLeft < diffParams().fallBeats) {
+    let ix, iy = it.y * H, r = it.r;
+    if (mode === "rhythm") {
+      const f = laneField();
+      ix = laneCenterX(it.lane);
+      r = Math.min(it.r * 1.3, f.laneW * 0.34);
+      if (it.holdBeats > 0) { /* hold trail above the head star */
+        const pxPerBeat = (CATCH_Y_FRAC + 0.05) * H / diffParams().fallBeats;
+        const yTail = iy - it.holdBeats * pxPerBeat;
+        const tw = f.laneW * 0.52;
         ctx.save();
-        ctx.strokeStyle = "rgba(155,231,255,.65)"; ctx.lineWidth = 2 * unit;
+        const tg = ctx.createLinearGradient(0, yTail, 0, iy);
+        const rgb = it.holding ? "255,150,210" : "255,215,106";
+        tg.addColorStop(0, "rgba(" + rgb + ",.25)");
+        tg.addColorStop(1, "rgba(" + rgb + "," + (it.holding ? ".85" : ".55") + ")");
+        ctx.fillStyle = tg;
         ctx.beginPath();
-        ctx.arc(ix, iy, it.r * (1 + beatsLeft * 0.55), 0, Math.PI * 2);
-        ctx.stroke(); ctx.restore();
+        ctx.roundRect(ix - tw / 2, yTail, tw, Math.max(0, iy - yTail), tw / 2);
+        ctx.fill();
+        ctx.restore();
+        drawStarShape(ix, yTail, r * 0.7, -it.rot, "#ffe9a3", "#ffb52e");
       }
+      if (it.type === "meteor") { /* red danger ring: do not tap */
+        ctx.save();
+        ctx.strokeStyle = "rgba(255,110,90,.85)"; ctx.lineWidth = 2.5 * unit;
+        ctx.beginPath(); ctx.arc(ix, iy, r * 1.45, 0, Math.PI * 2); ctx.stroke();
+        ctx.restore();
+      }
+    } else {
+      ix = (it.x + Math.sin(it.sway) * it.swayAmp) * W;
     }
-    if (it.type === "meteor") drawMeteor(ix, iy, it.r, it.rot);
-    else if (it.type === "gold") drawStarShape(ix, iy, it.r, it.rot, "#ffe9a3", "#ffcf4d");
-    else drawStarShape(ix, iy, it.r, it.rot, "#ffd76a", "#ffb52e");
+    if (it.type === "meteor") drawMeteor(ix, iy, r, it.rot);
+    else if (it.type === "gold") drawStarShape(ix, iy, r, it.rot, "#ffe9a3", "#ffcf4d");
+    else drawStarShape(ix, iy, r, it.rot, it.headCaught ? "#ffb3e2" : "#ffd76a", "#ffb52e");
   }
-  drawLantern(now);
+  if (!rhythmPlay) drawLantern(now);
   for (const f of flares) { /* PERFECT flare: ring expands on the beat */
     const k = f.age / 0.45;
     ctx.save();
@@ -1033,7 +1166,7 @@ function draw(now) {
   } else if (state === State.TITLE) {
     drawStarShape(cx, H * 0.065, 24 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
     text("STARLIGHT CATCHER", cx, H * 0.135, 42, "#ffffff", 900);
-    text("Move the lantern. Tap on the beat to catch. Dodge meteors.", cx, H * 0.185, 18, "rgba(255,255,255,.88)", 600);
+    text("Classic: drag the lantern  ·  Rhythm: tap the lanes", cx, H * 0.185, 18, "rgba(255,255,255,.88)", 600);
     text("Classic best  " + bests.classic + "   ·   Rhythm best (" + DIFFS[difficulty].label + ")  " +
          bests.rhythm[difficulty], cx, H * 0.222, 16, "#ffe9a3", 700);
     const bw2 = Math.min(215 * unit, W * 0.42), gap = 14 * unit;
@@ -1073,8 +1206,8 @@ function draw(now) {
       ry += rowH + 5 * unit;
       return rect;
     });
-    text("RHYTHM: drag to move, tap / click / Space on the beat to catch",
-         cx, Math.min(H - 18 * unit, ry + 12 * unit), 15, "rgba(255,255,255,.5)", 600);
+    text("RHYTHM: tap lanes (D F J K) on the beat · hold long trails · don't tap meteors",
+         cx, Math.min(H - 18 * unit, ry + 12 * unit), 14, "rgba(255,255,255,.5)", 600);
   } else if (state === State.PLAYING || state === State.PAUSED) {
     text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
     if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) * (fever ? 2 : 1) +
@@ -1161,47 +1294,62 @@ function press(x, y) {
     else if (hitButton(shareButton, x, y)) shareScore();
     else if (hitButton(menuButton, x, y)) toTitle();
   } else if (state === State.PAUSED) { resumeGame(); }
-  else pointerToLantern(x);
+  else if (mode === "classic") pointerToLantern(x);
 }
-let pressInfo = null; /* { x, y, t, dragging } — tap judged at press time */
 canvas.addEventListener("pointerdown", e => {
   pointerActive = true;
-  pressInfo = { x: e.clientX, y: e.clientY, t: performance.now(), dragging: false };
   if (state === State.PLAYING && mode === "rhythm") {
     Sound.unlock();
-    tapCatch(); /* judged now, not on release, for low latency */
+    const lane = laneFromX(e.clientX);
+    lanePointers.set(e.pointerId, lane); refreshLaneHeld();
+    tapCatch(lane); /* judged at press time, low latency */
   } else press(e.clientX, e.clientY);
 });
 canvas.addEventListener("pointermove", e => {
-  if (pressInfo && Math.hypot(e.clientX - pressInfo.x, e.clientY - pressInfo.y) > 12)
-    pressInfo.dragging = true; /* a drag moves the lantern; the press already tapped */
-  if (state === State.PLAYING && (pointerActive || e.pointerType === "mouse"))
+  if (state === State.PLAYING && mode === "rhythm") {
+    if (lanePointers.has(e.pointerId)) { /* sliding finger: hold follows */
+      lanePointers.set(e.pointerId, laneFromX(e.clientX)); refreshLaneHeld();
+    }
+  } else if (state === State.PLAYING && (pointerActive || e.pointerType === "mouse")) {
     pointerToLantern(e.clientX);
+  }
 });
-window.addEventListener("pointerup", () => { pointerActive = false; pressInfo = null; });
-window.addEventListener("pointercancel", () => { pointerActive = false; });
+function releasePointer(e) {
+  pointerActive = false;
+  if (lanePointers.delete(e.pointerId)) refreshLaneHeld();
+}
+window.addEventListener("pointerup", releasePointer);
+window.addEventListener("pointercancel", releasePointer);
+const LANE_KEYS = { d: 0, f: 1, j: 2, k: 3, "1": 0, "2": 1, "3": 2, "4": 3 };
 window.addEventListener("keydown", e => {
-  if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") { keys.left = true; e.preventDefault(); }
-  else if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") { keys.right = true; e.preventDefault(); }
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (state === State.PLAYING && mode === "rhythm" && key in LANE_KEYS) {
+    e.preventDefault();
+    const lane = LANE_KEYS[key];
+    laneKeys.add(lane); refreshLaneHeld();
+    if (!e.repeat) { Sound.unlock(); tapCatch(lane); }
+  }
+  else if (mode === "classic" && (e.key === "ArrowLeft" || key === "a")) { keys.left = true; e.preventDefault(); }
+  else if (mode === "classic" && (e.key === "ArrowRight" || key === "d")) { keys.right = true; e.preventDefault(); }
   else if (e.key === " " || e.key === "Enter") {
     e.preventDefault();
     if (state === State.TITLE || state === State.OVER) startGame(mode);
     else if (state === State.PAUSED) resumeGame();
-    else if (state === State.PLAYING && mode === "rhythm" && e.key === " ") {
-      if (!e.repeat) tapCatch();
-    }
     else if (state === State.PLAYING) pauseGame();
   } else if (e.key === "1" && state === State.TITLE) startGame("classic");
   else if (e.key === "2" && state === State.TITLE) startGame("rhythm");
-  else if ((e.key === "p" || e.key === "P") && state === State.PLAYING) pauseGame();
+  else if ((key === "p") && state === State.PLAYING) pauseGame();
+  else if ((key === "p") && state === State.PAUSED) resumeGame();
   else if (e.key === "Escape" && state !== State.TITLE) toTitle();
-  else if (e.key === "m" || e.key === "M") {
+  else if (key === "m") {
     Sound.setMuted(!Sound.isMuted()); refreshMuteBtn();
   }
 });
 window.addEventListener("keyup", e => {
-  if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") keys.left = false;
-  if (e.key === "ArrowRight" || e.key === "d" || e.key === "D") keys.right = false;
+  const key = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+  if (key in LANE_KEYS) { laneKeys.delete(LANE_KEYS[key]); refreshLaneHeld(); }
+  if (e.key === "ArrowLeft" || key === "a") keys.left = false;
+  if (e.key === "ArrowRight" || key === "d") keys.right = false;
 });
 
 /* ---------- Pause / resume ----------
@@ -1242,15 +1390,23 @@ Platform.loadBests().then(v => {
   if (SONGS[v.song] && songPlayable(SONGS[v.song])) selectedSong = v.song;
   Music.setSong(SONGS[selectedSong]);
 });
-window.__starlightTest = { buildChart, maxJumpFor, SONGS, DIFFS, LANTERN_MAX_SPEED,
+window.__starlightTest = { buildChart, SONGS, DIFFS, LANES,
   tapCatchAt, Music, judgeKind, gradeFor, accuracy, shareText, updateRhythm,
-  _setupRhythm(diff, testItems, lanternX) {
+  laneFromX, laneCenterX, laneField,
+  _setupRhythm(diff, testItems, lane) {
     mode = "rhythm"; difficulty = diff; state = State.PLAYING;
-    items = testItems; lantern.x = lanternX; lantern.tx = lanternX;
+    items = testItems; lanternLane = lane == null ? 1 : lane;
     combo = 0; score = 0; caught = 0; fever = false;
     judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
+    lanePointers.clear(); laneKeys.clear(); refreshLaneHeld();
+    chart = []; chartIdx = 0;
   },
-  _state: () => ({ score, combo, caught, judgments: { ...judgments }, items: items.length }) };
+  _setLaneHeld(lane, held) {
+    if (held) laneKeys.add(lane); else laneKeys.delete(lane);
+    refreshLaneHeld();
+  },
+  _state: () => ({ score, combo, caught, judgments: { ...judgments },
+                   items: items.length, lanternLane, laneHeld: [...laneHeld] }) };
 requestAnimationFrame(frame);
 </script>
 </body>
