@@ -72,23 +72,35 @@ const Platform = (() => {
     onAudioEnabledChange: f => audioListeners.push(f),
     onPause:  f => pauseListeners.push(f),
     onResume: f => resumeListeners.push(f),
-    /* Best scores per mode: { classic, rhythm }. Legacy { best } migrates to classic. */
+    /* Save shape: { classic, rhythm: {easy,normal,hard}, difficulty, song }.
+       Legacy { best } -> classic; legacy numeric rhythm -> rhythm.normal. */
     loadBests() {
       if (!loadPromise) {
         loadPromise = (async () => {
-          const empty = { classic: 0, rhythm: 0 };
+          const empty = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0 },
+                          difficulty: "normal", song: 0 };
+          const norm = d => ({ classic: Number(d.classic ?? d.best) || 0,
+            rhythm: typeof d.rhythm === "object" && d.rhythm
+              ? { easy: Number(d.rhythm.easy) || 0, normal: Number(d.rhythm.normal) || 0,
+                  hard: Number(d.rhythm.hard) || 0 }
+              : { easy: 0, normal: Number(d.rhythm) || 0, hard: 0 },
+            difficulty: ["easy","normal","hard"].includes(d.difficulty) ? d.difficulty : "normal",
+            song: Number(d.song) || 0 });
           if (yt && yt.game && yt.game.loadData) {
             try {
               const raw = await yt.game.loadData();
-              const data = typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {});
-              return { classic: Number(data.classic ?? data.best) || 0,
-                       rhythm: Number(data.rhythm) || 0 };
+              return norm(typeof raw === "string" ? JSON.parse(raw || "{}") : (raw || {}));
             } catch (e) { return empty; }
           }
           try {
-            return { classic: Number(localStorage.getItem("starlightCatcherBestClassic") ??
-                                     localStorage.getItem("starlightCatcherBest")) || 0,
-                     rhythm: Number(localStorage.getItem("starlightCatcherBestRhythm")) || 0 };
+            return norm({ classic: localStorage.getItem("starlightCatcherBestClassic") ??
+                                   localStorage.getItem("starlightCatcherBest"),
+              rhythm: { easy: localStorage.getItem("starlightCatcherBestRhythmEasy"),
+                        normal: localStorage.getItem("starlightCatcherBestRhythmNormal") ??
+                                localStorage.getItem("starlightCatcherBestRhythm"),
+                        hard: localStorage.getItem("starlightCatcherBestRhythmHard") },
+              difficulty: localStorage.getItem("starlightCatcherDifficulty"),
+              song: localStorage.getItem("starlightCatcherSong") });
           } catch (e) { return empty; }
         })();
       }
@@ -101,7 +113,11 @@ const Platform = (() => {
       } else {
         try {
           localStorage.setItem("starlightCatcherBestClassic", String(bests.classic));
-          localStorage.setItem("starlightCatcherBestRhythm", String(bests.rhythm));
+          for (const d of ["easy","normal","hard"])
+            localStorage.setItem("starlightCatcherBestRhythm" + d[0].toUpperCase() + d.slice(1),
+                                 String(bests.rhythm[d]));
+          localStorage.setItem("starlightCatcherDifficulty", bests.difficulty);
+          localStorage.setItem("starlightCatcherSong", String(bests.song));
         } catch (e) {}
       }
     }
@@ -195,14 +211,31 @@ Platform.onAudioEnabledChange(() => { Sound.refreshGain(); refreshMuteBtn(); });
    exact audio-clock time, so the beat never drifts with frame rate.
    Swap this module for a licensed YUSIMHI track later: keep BPM and
    startTime semantics and the chart/judgment code stays valid. */
+/* YUSIMHI song catalog. Adding a playable song = adding src/bpm/firstBeat/
+   excerptSeconds to its entry; entries without src stay locked
+   ("Coming soon") even after their release date. 경로 재탐색 excerpt:
+   75 s from a bar line at 52.30 s of the full track (first beat
+   0.12558 s + 20 bars at 92 BPM); beat 0 of the chart = excerpt start. */
+const SONGS = [
+  { title: "경로 재탐색", release: "2026-12-18", src: "reroute-excerpt.mp3",
+    bpm: 92, firstBeat: 0.12558, excerptStart: 0, excerptSeconds: 75 },
+  { title: "장래희망 칸", release: "2027-01-01" },
+  { title: "삼 천 원의 기적", release: "2027-01-15" },
+  { title: "특기란", release: "2027-01-29" },
+  { title: "안 바쁜 척하기가 제일 바빠", release: "2027-02-12" },
+  { title: "손끝은 아직 붉어", release: "2027-02-26" }
+];
+const DIFFS = {
+  easy:   { label: "EASY",   step: 2,   onBeat: [0.92, 0.98], offBeat: null },
+  normal: { label: "NORMAL", step: 1,   onBeat: [0.62, 0.88], offBeat: null },
+  hard:   { label: "HARD",   step: 0.5, onBeat: [0.70, 0.95], offBeat: [0.10, 0.38] }
+};
+let selectedSong = 0, difficulty = "normal";
+const songPlayable = sg => !!sg.src;
+const songReleased = sg => new Date() >= new Date(sg.release + "T00:00:00+09:00");
+
 const Music = (() => {
-  /* Real song (rhythm mode): 75 s excerpt starting on a bar line at
-     52.30 s (first beat 0.12558 s + 20 bars at 92 BPM), chosen from
-     per-section loudness: the 50-125 s stretch is the strongest.
-     Beat 0 of the chart = excerpt start, on the song's beat grid. */
-  const SONG = { title: "♪ 경로 재탐색 — YUSIMHI", bpm: 92,
-                 firstBeat: 0.12558, excerptStart: 0,
-                 excerptSeconds: 75, src: "reroute-excerpt.mp3" };
+  let SONG = SONGS[0];
   let bpm = 120; /* synth fallback tempo; song sets 92 */
   const beatLen = () => 60 / bpm;
   const STEP = () => beatLen() / 4; /* 16th notes (synth) */
@@ -273,25 +306,36 @@ const Music = (() => {
   }
   /* Song loading: fetch bytes immediately, decode on first rhythm start
      (needs the unlocked AudioContext). Any failure -> synth fallback. */
-  let songBytes = null, songBuffer = null, songFailed = false, songSource = null, songSession = false;
-  const songFetch = (typeof fetch === "function")
-    ? fetch(SONG.src).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
-        .then(b => { songBytes = b; }).catch(() => { songFailed = true; })
-    : Promise.resolve().then(() => { songFailed = true; });
+  let songSource = null, songSession = false;
+  const songCache = {}; /* src -> { bytes, buffer, failed, fetch } */
+  function cacheFor(sg) {
+    if (!songCache[sg.src]) {
+      const c = { bytes: null, buffer: null, failed: false, fetch: null };
+      c.fetch = (typeof fetch === "function")
+        ? fetch(sg.src).then(r => { if (!r.ok) throw new Error(r.status); return r.arrayBuffer(); })
+            .then(b => { c.bytes = b; }).catch(() => { c.failed = true; })
+        : Promise.resolve().then(() => { c.failed = true; });
+      songCache[sg.src] = c;
+    }
+    return songCache[sg.src];
+  }
   async function loadSong() {
-    if (songBuffer || songFailed) return songBuffer;
-    await songFetch;
-    if (songFailed || !songBytes) { songFailed = true; return null; }
+    if (!SONG.src) return null;
+    const c = cacheFor(SONG);
+    if (c.buffer || c.failed) return c.buffer;
+    await c.fetch;
+    if (c.failed || !c.bytes) { c.failed = true; return null; }
     const ac = Sound.context();
-    if (!ac) { songFailed = true; return null; }
-    try { songBuffer = await ac.decodeAudioData(songBytes.slice(0)); }
-    catch (e) { songFailed = true; return null; }
-    return songBuffer;
+    if (!ac) { c.failed = true; return null; }
+    try { c.buffer = await ac.decodeAudioData(c.bytes.slice(0)); }
+    catch (e) { c.failed = true; return null; }
+    return c.buffer;
   }
   return {
     get BPM() { return bpm; },
     get BEAT() { return beatLen(); },
-    songTitle: SONG.title,
+    get songTitle() { return "♪ " + SONG.title + " — YUSIMHI"; },
+    setSong(sg) { SONG = sg; },
     usingSong: () => songSession,
     sessionSeconds: () => (songSession ? SONG.excerptSeconds : 60),
     /* Async: resolves once music (song or synth fallback) is scheduled. */
@@ -336,11 +380,12 @@ function sessionSeconds() { return mode === "rhythm" ? Music.sessionSeconds() : 
 const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4 };
 let state = State.TITLE;
 let mode = "classic"; /* "classic" | "rhythm" */
-let bests = { classic: 0, rhythm: 0 };
+let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0 }, difficulty: "normal", song: 0 };
 let score = 0, combo = 0, bestCombo = 0, caught = 0;
 let timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, shake = 0, flash = 0;
 let lastWholeSecond = GAME_SECONDS;
-let items = [], particles = [], floaters = [], bgStars = [], hills = [];
+let items = [], particles = [], floaters = [], bgStars = [], hills = [], flares = [];
+let fever = false;
 let chart = [], chartIdx = 0;
 let judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
 let lastJudgment = null; /* { text, color, age } */
@@ -350,7 +395,11 @@ let pointerActive = false;
 const CATCH_Y_FRAC = 0.82;
 const FALL_BEATS = 4;               /* stars fall for 4 beats (2 s at 120 BPM) */
 const JUDGE_WINDOW = 0.25;          /* seconds either side of the beat */
-function best() { return bests[mode]; }
+function best() { return mode === "rhythm" ? bests.rhythm[difficulty] : bests.classic; }
+function persistPrefs() {
+  bests.difficulty = difficulty; bests.song = selectedSong;
+  Platform.saveBests(bests);
+}
 
 function buildBackdrop() {
   bgStars = [];
@@ -370,7 +419,7 @@ function resetGame() {
   score = 0; combo = 0; bestCombo = 0; caught = 0;
   timeLeft = sessionSeconds(); elapsed = 0; spawnTimer = 0.35;
   shake = 0; flash = 0; lastWholeSecond = Math.ceil(timeLeft);
-  items = []; particles = []; floaters = [];
+  items = []; particles = []; floaters = []; flares = []; fever = false;
   judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
   lastJudgment = null;
   lantern.x = 0.5; lantern.tx = 0.5; lantern.tilt = 0; lantern.glow = 0;
@@ -381,6 +430,7 @@ async function startGame(m) {
   Sound.unlock(); Sound.click();
   const token = ++startToken;
   if (mode === "rhythm") {
+    Music.setSong(SONGS[selectedSong]);
     /* Loading overlay while the song decodes (first time only).
        gameReady was already sent on the first frame: the title screen
        is interactive, so its timing is unaffected by song loading. */
@@ -399,7 +449,10 @@ function endGame() {
   state = State.OVER;
   Music.stop();
   const newBest = score > best();
-  if (newBest) { bests[mode] = score; Platform.saveBests(bests); }
+  if (newBest) {
+    if (mode === "rhythm") bests.rhythm[difficulty] = score; else bests.classic = score;
+    persistPrefs();
+  }
   Sound.gameOver(newBest);
   burst(lantern.x * W, H * CATCH_Y_FRAC, 42, "#ffd76a");
 }
@@ -421,29 +474,46 @@ function spawnItem() {
   });
 }
 /* Rhythm chart: notes whose target beat is when they cross the catch line.
-   Reachability-limited x so consecutive notes are always catchable. */
-function buildChart() {
+   Fairness: the lantern's conservative max speed is 0.85 of screen width
+   per second (keyboard is 1.15; pointer is faster). A note pair is only
+   placed if the lantern can cover the gap between catch zones within
+   the time between beats plus judgment-window slack. Simultaneous
+   stars sit within 0.10 width of each other, inside one catch diameter,
+   so a single lantern position catches both. */
+const LANTERN_MAX_SPEED = 0.85;   /* screen widths per second, conservative */
+const CATCH_ZONE = 0.12;          /* two catch half-widths, conservative frac */
+function maxJumpFor(dtSec) {
+  if (dtSec <= 0) return 0.10;    /* simultaneous: one position catches both */
+  return Math.min(0.80, CATCH_ZONE + LANTERN_MAX_SPEED * (dtSec + 0.30));
+}
+function buildChart(diffKey, bpm, seconds) {
+  const diff = DIFFS[diffKey || difficulty];
+  const beatSec = 60 / (bpm || Music.BPM);
+  const totalBeats = (seconds || sessionSeconds()) / beatSec;
   const notes = [];
-  const totalBeats = sessionSeconds() / Music.BEAT;
   let prevX = 0.5, prevBeat = 4;
-  for (let beat = 8; beat <= totalBeats - 4; beat += 0.5) {
+  for (let beat = 8; beat <= totalBeats - 4; beat += diff.step) {
     const t = beat / totalBeats;
     const onBeat = Number.isInteger(beat);
-    const density = onBeat ? 0.45 + t * 0.32 : (t > 0.33 ? 0.05 + t * 0.16 : 0);
+    const range = onBeat ? diff.onBeat : diff.offBeat;
+    if (!range) continue;
+    const density = range[0] + (range[1] - range[0]) * t;
     if (Math.random() > density) continue;
     const meteorChance = 0.10 + t * 0.14;
     const roll = Math.random();
     const type = roll < meteorChance ? "meteor" : (roll < meteorChance + 0.07 ? "gold" : "star");
-    const maxJump = Math.min(0.75, 0.30 * (beat - prevBeat) + 0.12);
+    const maxJump = maxJumpFor((beat - prevBeat) * beatSec);
     let x = 0.08 + Math.random() * 0.84;
     x = Math.max(prevX - maxJump, Math.min(prevX + maxJump, x));
     x = Math.max(0.06, Math.min(0.94, x));
     notes.push({ type, x, targetBeat: beat });
     if (type !== "meteor") { prevX = x; prevBeat = beat; }
-    /* Late game: occasional second star far from the first. */
-    if (onBeat && t > 0.6 && Math.random() < 0.12) {
-      const x2 = x < 0.5 ? 0.65 + Math.random() * 0.29 : 0.06 + Math.random() * 0.29;
+    /* Occasional simultaneous pair, close enough for one lantern. */
+    if (type === "star" && onBeat && t > 0.45 && Math.random() < 0.14) {
+      const dir = x < 0.5 ? 1 : -1;
+      const x2 = Math.max(0.06, Math.min(0.94, x + dir * (0.06 + Math.random() * 0.04)));
       notes.push({ type: "star", x: x2, targetBeat: beat });
+      prevX = (x + x2) / 2; prevBeat = beat;
     }
   }
   return notes.sort((a, b) => a.targetBeat - b.targetBeat);
@@ -460,10 +530,17 @@ function floater(x, y, text, color, size) {
 }
 function catchStar(it, ix, iy, judgeKind) {
   combo++; bestCombo = Math.max(bestCombo, combo); caught++;
-  const mult = 1 + Math.floor(combo / 5);
+  if (judgeKind && !fever && combo >= 20) {
+    fever = true;
+    floater(lantern.x * W, H * CATCH_Y_FRAC - 130 * unit, "FEVER!  x2", "#ffb3e2", 34);
+    burst(lantern.x * W, H * CATCH_Y_FRAC, 36, "#ffb3e2");
+  }
+  const mult = (1 + Math.floor(combo / 5)) * (fever ? 2 : 1);
   const bonus = judgeKind === "PERFECT" ? 20 : judgeKind === "GREAT" ? 10 : 0;
   const gained = (it.type === "gold" ? 50 : 10) * mult + bonus;
-  score += gained; lantern.glow = 1;
+  score += gained; lantern.glow = judgeKind === "PERFECT" ? 1.7 : 1;
+  if (judgeKind === "PERFECT")
+    flares.push({ x: lantern.x * W, y: H * CATCH_Y_FRAC, age: 0 });
   burst(ix, iy, it.type === "gold" ? 30 : 16, it.type === "gold" ? "#ffe9a3" : "#ffd76a");
   floater(ix, iy - 26 * unit, "+" + gained + (mult > 1 ? "  x" + mult : ""),
           it.type === "gold" ? "#ffe9a3" : "#ffffff", it.type === "gold" ? 27 : 22);
@@ -478,7 +555,7 @@ function catchStar(it, ix, iy, judgeKind) {
   if (it.type === "gold") Sound.catchGold(); else if (!judgeKind) Sound.catchStar(combo);
 }
 function hitMeteor(ix, iy) {
-  combo = 0; shake = 9; flash = 0.55;
+  combo = 0; fever = false; shake = 9; flash = 0.55;
   score = Math.max(0, score - 30);
   burst(ix, iy, 26, "#8b93b8");
   floater(ix, iy - 26 * unit, "-30", "#ff8f8f", 24);
@@ -490,7 +567,7 @@ function missStar(ix, judge) {
     lastJudgment = { text: "MISS", color: "#ff8f8f", age: 0 };
   }
   if (combo > 0) {
-    combo = 0; Sound.miss();
+    combo = 0; fever = false; Sound.miss();
     floater(ix, H * 0.94, "combo lost", "rgba(255,255,255,.65)", 17);
   }
 }
@@ -512,9 +589,11 @@ function update(dt) {
   particles = particles.filter(p => p.age < p.life);
   for (const f of floaters) { f.age += dt; f.y -= 46 * unit * dt; }
   floaters = floaters.filter(f => f.age < f.life);
+  for (const f of flares) f.age += dt;
+  flares = flares.filter(f => f.age < 0.45);
   if (state !== State.PLAYING) return;
 
-  if (mode === "rhythm") updateRhythm(); else updateClassic(dt);
+  if (mode === "rhythm") updateRhythm(dt); else updateClassic(dt);
 }
 function tickTimer() {
   const whole = Math.ceil(timeLeft);
@@ -552,7 +631,7 @@ function judgeKind(errSec) {
   const a = Math.abs(errSec);
   return a <= 0.06 ? "PERFECT" : a <= 0.14 ? "GREAT" : "GOOD";
 }
-function updateRhythm() {
+function updateRhythm(dt) {
   const beat = Music.beatNow();
   elapsed = Math.max(0, beat * Music.BEAT);
   timeLeft = Math.max(0, sessionSeconds() - elapsed);
@@ -565,14 +644,18 @@ function updateRhythm() {
       sway: 0, swayAmp: 0, rot: 0, vr: 1.2, alignedPrev: false, prevErr: -Infinity,
       r: (n.type === "meteor" ? 21 : n.type === "gold" ? 17 : 15) * unit });
   }
-  const catchY = H * CATCH_Y_FRAC, catchHalf = 52 * unit, lx = lantern.x * W;
+  const catchY = H * CATCH_Y_FRAC, catchHalf = 64 * unit, lx = lantern.x * W;
   for (const it of items) {
     /* Position is a pure function of the audio clock: exact beat sync. */
     const prog = (beat - (it.targetBeat - FALL_BEATS)) / FALL_BEATS;
     it.y = -0.05 + (CATCH_Y_FRAC + 0.05) * prog;
     it.rot += it.vr * 0.016;
-    const ix = it.x * W, iy = it.y * H;
     const err = (beat - it.targetBeat) * Music.BEAT; /* seconds from the beat */
+    /* Magnet: inside the judgment window, nearby stars drift to the lantern. */
+    if (!it.done && it.type !== "meteor" && Math.abs(err) <= JUDGE_WINDOW &&
+        Math.abs(it.x - lantern.x) * W < 135 * unit)
+      it.x += (lantern.x - it.x) * Math.min(1, dt * 7);
+    const ix = it.x * W, iy = it.y * H;
     const aligned = Math.abs(ix - lx) < catchHalf;
     if (!it.done) {
       if (it.type === "meteor") {
@@ -635,10 +718,12 @@ function drawMeteor(x, y, r, rot) {
 function drawLantern(now) {
   const x = lantern.x * W, y = H * CATCH_Y_FRAC + Math.sin(now / 480) * 4 * unit;
   ctx.save(); ctx.translate(x, y); ctx.rotate(lantern.tilt);
-  const glowR = (86 + lantern.glow * 70 + Math.sin(now / 300) * 6) * unit;
+  const glowR = (86 + lantern.glow * 70 + (fever ? 46 + Math.sin(now / 130) * 10 : 0) +
+                 Math.sin(now / 300) * 6) * unit;
   const halo = ctx.createRadialGradient(0, 0, 4, 0, 0, glowR);
-  halo.addColorStop(0, "rgba(255,214,110," + (0.42 + lantern.glow * 0.35) + ")");
-  halo.addColorStop(1, "rgba(255,214,110,0)");
+  const haloRGB = fever ? "255,150,210" : "255,214,110";
+  halo.addColorStop(0, "rgba(" + haloRGB + "," + Math.min(0.9, 0.42 + lantern.glow * 0.35) + ")");
+  halo.addColorStop(1, "rgba(" + haloRGB + ",0)");
   ctx.fillStyle = halo;
   ctx.beginPath(); ctx.arc(0, 0, glowR, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = "#c9a45c"; ctx.lineWidth = 3.4 * unit;
@@ -737,6 +822,17 @@ function pillButton(label, cx, cy, w, h, now, pulse) {
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
 let classicButton = null, rhythmButton = null, againButton = null, menuButton = null;
+let diffButtons = {}, songRows = [];
+function smallPill(label, cx, cy, w, h, selected, dim) {
+  ctx.save();
+  ctx.fillStyle = selected ? "rgba(255,215,106,.92)" : "rgba(28,36,78,.72)";
+  ctx.strokeStyle = selected ? "#ffe9a3" : "rgba(255,255,255,.35)";
+  ctx.lineWidth = 2 * unit;
+  ctx.beginPath(); ctx.roundRect(cx - w / 2, cy - h / 2, w, h, h / 2); ctx.fill(); ctx.stroke();
+  text(label, cx, cy + 1 * unit, 16, selected ? "#4a3205" : dim ? "rgba(255,255,255,.45)" : "#ffffff", 800);
+  ctx.restore();
+  return { x: cx - w / 2, y: cy - h / 2, w, h };
+}
 
 function draw(now) {
   ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
@@ -762,6 +858,14 @@ function draw(now) {
     else drawStarShape(ix, iy, it.r, it.rot, "#ffd76a", "#ffb52e");
   }
   drawLantern(now);
+  for (const f of flares) { /* PERFECT flare: ring expands on the beat */
+    const k = f.age / 0.45;
+    ctx.save();
+    ctx.globalAlpha = 0.85 * (1 - k);
+    ctx.strokeStyle = "#ffe9a3"; ctx.lineWidth = (5 - 3.5 * k) * unit;
+    ctx.beginPath(); ctx.arc(f.x, f.y, (30 + k * 130) * unit, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
   for (const p of particles) {
     ctx.globalAlpha = Math.max(0, 1 - p.age / p.life);
     ctx.fillStyle = p.color;
@@ -783,21 +887,55 @@ function draw(now) {
     text("Loading song…", cx, H * 0.40 + 64 * unit, 24, "#ffffff", 800);
     text(Music.songTitle, cx, H * 0.40 + 98 * unit, 17, "#ffe9a3", 700);
   } else if (state === State.TITLE) {
-    drawStarShape(cx, H * 0.15, 34 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
-    text("STARLIGHT", cx, H * 0.26, 54, "#ffffff", 900);
-    text("CATCHER", cx, H * 0.26 + 56 * unit, 54, "#ffd76a", 900);
-    text("Move the lantern. Catch stars. Dodge meteors.", cx, H * 0.42, 21, "rgba(255,255,255,.88)", 600);
-    text("Classic best  " + bests.classic + "    ·    Rhythm best  " + bests.rhythm,
-         cx, H * 0.42 + 34 * unit, 18, "#ffe9a3", 700);
-    classicButton = pillButton("CLASSIC", cx, H * 0.58, 240 * unit, 58 * unit, now, mode === "classic");
-    rhythmButton  = pillButton("RHYTHM ♪", cx, H * 0.58 + 76 * unit, 240 * unit, 58 * unit, now, mode === "rhythm");
-    text(Music.songTitle, cx, H * 0.58 + 126 * unit, 17, "#ffe9a3", 700);
-    text("Rhythm: be under the star exactly on the beat", cx, H * 0.58 + 152 * unit, 16, "rgba(255,255,255,.62)", 600);
-    text("Drag, move mouse, or use arrow keys", cx, H * 0.58 + 178 * unit, 16, "rgba(255,255,255,.5)", 600);
+    drawStarShape(cx, H * 0.065, 24 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
+    text("STARLIGHT CATCHER", cx, H * 0.135, 42, "#ffffff", 900);
+    text("Move the lantern. Catch stars. Dodge meteors.", cx, H * 0.185, 18, "rgba(255,255,255,.88)", 600);
+    text("Classic best  " + bests.classic + "   ·   Rhythm best (" + DIFFS[difficulty].label + ")  " +
+         bests.rhythm[difficulty], cx, H * 0.222, 16, "#ffe9a3", 700);
+    const bw2 = Math.min(215 * unit, W * 0.42), gap = 14 * unit;
+    classicButton = pillButton("CLASSIC", cx - bw2 / 2 - gap / 2, H * 0.295, bw2, 54 * unit, now, mode === "classic");
+    rhythmButton  = pillButton("RHYTHM ♪", cx + bw2 / 2 + gap / 2, H * 0.295, bw2, 54 * unit, now, mode === "rhythm");
+    /* Difficulty select (rhythm) */
+    text("DIFFICULTY", cx, H * 0.365, 14, "rgba(255,255,255,.55)", 800);
+    diffButtons = {};
+    ["easy", "normal", "hard"].forEach((d, i) => {
+      diffButtons[d] = smallPill(DIFFS[d].label, cx + (i - 1) * 118 * unit, H * 0.405,
+                                 108 * unit, 36 * unit, difficulty === d, false);
+    });
+    /* Song select: data-driven from SONGS; locked until src/chart added. */
+    text("YUSIMHI SONGS", cx, H * 0.455, 14, "rgba(255,255,255,.55)", 800);
+    const listW = Math.min(560 * unit, W * 0.94), rowH = Math.min(40 * unit, H * 0.062);
+    let ry = H * 0.455 + rowH * 0.85;
+    songRows = SONGS.map((sg, i) => {
+      const playable = songPlayable(sg);
+      const selected = i === selectedSong;
+      ctx.save();
+      ctx.fillStyle = selected ? "rgba(255,215,106,.20)" : "rgba(18,24,58,.55)";
+      ctx.strokeStyle = selected ? "#ffd76a" : "rgba(255,255,255,.16)";
+      ctx.lineWidth = (selected ? 2.4 : 1.2) * unit;
+      ctx.beginPath(); ctx.roundRect(cx - listW / 2, ry - rowH / 2, listW, rowH, 12 * unit);
+      ctx.fill(); ctx.stroke();
+      ctx.restore();
+      ctx.font = "700 " + Math.round(17 * unit) + "px 'Segoe UI', system-ui, sans-serif";
+      ctx.textBaseline = "middle"; ctx.textAlign = "left";
+      ctx.fillStyle = playable ? "#ffffff" : "rgba(255,255,255,.42)";
+      ctx.fillText((playable ? "♪ " : "🔒 ") + sg.title, cx - listW / 2 + 16 * unit, ry + 1);
+      ctx.textAlign = "right";
+      ctx.fillStyle = playable ? "#ffe9a3" : "rgba(255,255,255,.42)";
+      ctx.font = "600 " + Math.round(15 * unit) + "px 'Segoe UI', system-ui, sans-serif";
+      ctx.fillText(playable ? sg.release : sg.release + " · Coming soon",
+                   cx + listW / 2 - 16 * unit, ry + 1);
+      const rect = { x: cx - listW / 2, y: ry - rowH / 2, w: listW, h: rowH, index: i };
+      ry += rowH + 5 * unit;
+      return rect;
+    });
+    text("Pick difficulty + song, then tap RHYTHM · Drag / mouse / arrow keys",
+         cx, Math.min(H - 18 * unit, ry + 12 * unit), 15, "rgba(255,255,255,.5)", 600);
   } else if (state === State.PLAYING || state === State.PAUSED) {
     text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
-    if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) + "  (" + combo + ")",
-                         cx, 94 * unit, 19, "#ffd76a", 800);
+    if (combo >= 2) text("Combo x" + (1 + Math.floor(combo / 5)) * (fever ? 2 : 1) +
+                         "  (" + combo + ")" + (fever ? "   FEVER!" : ""),
+                         cx, 94 * unit, 19, fever ? "#ffb3e2" : "#ffd76a", 800);
     const bw = Math.min(W * 0.62, 460 * unit), bx = cx - bw / 2, by = 118 * unit;
     ctx.fillStyle = "rgba(255,255,255,.18)";
     ctx.beginPath(); ctx.roundRect(bx, by, bw, 9 * unit, 5 * unit); ctx.fill();
@@ -821,7 +959,8 @@ function draw(now) {
   } else if (state === State.OVER) {
     ctx.fillStyle = "rgba(8,10,28,.45)"; ctx.fillRect(0, 0, W, H);
     text("TIME UP!", cx, H * 0.22, 46, "#ffffff", 900);
-    text(mode === "rhythm" ? "RHYTHM MODE" : "CLASSIC MODE", cx, H * 0.22 + 40 * unit, 17, "rgba(255,255,255,.65)", 700);
+    text(mode === "rhythm" ? "RHYTHM · " + DIFFS[difficulty].label : "CLASSIC MODE",
+         cx, H * 0.22 + 40 * unit, 17, "rgba(255,255,255,.65)", 700);
     if (mode === "rhythm" && Music.usingSong())
       text(Music.songTitle, cx, H * 0.22 + 66 * unit, 16, "#ffe9a3", 700);
     text(String(score), cx, H * 0.36, 76, "#ffd76a", 900);
@@ -847,8 +986,22 @@ function hitButton(btn, x, y) {
 function press(x, y) {
   Sound.unlock();
   if (state === State.TITLE) {
-    if (hitButton(classicButton, x, y)) startGame("classic");
-    else if (hitButton(rhythmButton, x, y)) startGame("rhythm");
+    if (hitButton(classicButton, x, y)) { mode = "classic"; startGame("classic"); }
+    else if (hitButton(rhythmButton, x, y)) {
+      if (songPlayable(SONGS[selectedSong])) { mode = "rhythm"; startGame("rhythm"); }
+    } else {
+      for (const d of ["easy", "normal", "hard"])
+        if (hitButton(diffButtons[d], x, y)) {
+          difficulty = d; mode = "rhythm"; Sound.click(); persistPrefs(); return;
+        }
+      for (const row of songRows)
+        if (hitButton(row, x, y)) {
+          if (songPlayable(SONGS[row.index])) {
+            selectedSong = row.index; mode = "rhythm"; Sound.click(); persistPrefs();
+          }
+          return;
+        }
+    }
   } else if (state === State.OVER) {
     if (hitButton(againButton, x, y)) startGame(mode);
     else if (hitButton(menuButton, x, y)) toTitle();
@@ -913,7 +1066,14 @@ function frame(ts) {
 }
 resize();
 refreshMuteBtn();
-Platform.loadBests().then(v => { bests = v; });
+Music.setSong(SONGS[selectedSong]);
+Platform.loadBests().then(v => {
+  bests = v;
+  difficulty = v.difficulty;
+  if (SONGS[v.song] && songPlayable(SONGS[v.song])) selectedSong = v.song;
+  Music.setSong(SONGS[selectedSong]);
+});
+window.__starlightTest = { buildChart, maxJumpFor, SONGS, DIFFS, LANTERN_MAX_SPEED };
 requestAnimationFrame(frame);
 </script>
 </body>

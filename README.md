@@ -64,9 +64,20 @@ Works in portrait and landscape; the canvas fills the viewport with no scrolling
 - Best scores stored separately per mode through the Platform abstraction (`{classic, rhythm}`; legacy single best migrates to classic).
 
 ## Rhythm song (2026-12-16)
-Rhythm mode plays "경로 재탐색" by YUSIMHI (`reroute.mp3`, 92 BPM):
+Rhythm mode plays "경로 재탐색" by YUSIMHI (`reroute-excerpt.mp3`, 92 BPM, 75-second excerpt file):
 a 75-second excerpt starting at 52.30 s (bar line; first beat 0.12558 s),
 fading out over the last 3 seconds. Chart beats align to the 92 BPM grid.
 If the mp3 fails to load/decode, the synthesized 120 BPM track is the
-fallback (60 s session). For the Playables bundle, ship `reroute.mp3`
+fallback (60 s session). For the Playables bundle, ship `reroute-excerpt.mp3`
 alongside `index.html` in the ZIP (relative path).
+
+## Rhythm feel update (2026-12-16)
+- Fair charts: simultaneous stars spawn within 0.10 screen width (one
+  lantern catches both); consecutive notes limited by conservative
+  lantern speed (0.85 widths/s) + judgment-window slack.
+- Wider rhythm catch radius (64u), magnet drift inside judgment window.
+- PERFECT flare ring; FEVER at 20 combo (x2 score, pink glow) until MISS.
+- Difficulty select EASY/NORMAL/HARD (persisted, per-difficulty bests).
+- Song select: data-driven SONGS list of 6 YUSIMHI upcoming tracks with
+  release dates; only 경로 재탐색 playable until src/bpm/chart data is
+  added per song (others locked "Coming soon").
