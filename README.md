@@ -86,3 +86,18 @@ alongside `index.html` in the ZIP (relative path).
 All tuning in the DIFFS table (density, windows, fallBeats, catchHalf, magnet, pairs, meteors).
 HARD: off-beats + late 16th bursts, windows 45/90/150ms, fall 2.5 beats, weaker magnet, more pairs/meteors (~209 notes/75s).
 NORMAL: occasional off-beats in second half (~104 notes). EASY unchanged (~53 notes).
+
+## Tap catch + EXPERT + score sharing (2026-12-16)
+- Rhythm stars are caught only by tapping (touch / click / Space) on the
+  beat while within catch radius; tap timing sets PERFECT/GREAT/GOOD by
+  per-difficulty windows. Positioning alone never catches; uncaught =
+  MISS. One tap catches a simultaneous pair. Empty tap = small pulse, no
+  penalty. Judged at press time; drag still moves the lantern. P pauses.
+- EXPERT difficulty: windows 35/75/130ms, fall 2 beats, catchHalf 48,
+  no magnet, denser 16ths/pairs/meteors (~275 notes/75s at 92 BPM).
+  Per-difficulty bests now include expert.
+- Game over shows grade S/A/B/C/D from weighted accuracy
+  (PERFECT 1, GREAT 0.7, GOOD 0.4; S>=95%, A>=85%, B>=70%, C>=50%).
+- SHARE SCORE button: shares a generated score-card image + text where
+  supported (navigator.share/canShare files), else text share, else
+  clipboard copy with "Copied!" feedback.

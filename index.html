@@ -33,7 +33,8 @@
    Classic: catch falling stars in your lantern, dodge dark meteors.
    Rhythm:  stars land on the beat of "경로 재탐색" by YUSIMHI
             (92 BPM, 75 s excerpt); arrive on time for
-            PERFECT / GREAT / GOOD judgments. A synthesized track
+            PERFECT / GREAT / GOOD judgments. Tap / click / Space
+            on the beat to catch; positioning alone is not enough. A synthesized track
             is the fallback if the song file cannot load.
    Classic is 60 seconds. Combos multiply your score. */
 
@@ -72,19 +73,19 @@ const Platform = (() => {
     onAudioEnabledChange: f => audioListeners.push(f),
     onPause:  f => pauseListeners.push(f),
     onResume: f => resumeListeners.push(f),
-    /* Save shape: { classic, rhythm: {easy,normal,hard}, difficulty, song }.
+    /* Save shape: { classic, rhythm: {easy,normal,hard,expert}, difficulty, song }.
        Legacy { best } -> classic; legacy numeric rhythm -> rhythm.normal. */
     loadBests() {
       if (!loadPromise) {
         loadPromise = (async () => {
-          const empty = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0 },
+          const empty = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 },
                           difficulty: "normal", song: 0 };
           const norm = d => ({ classic: Number(d.classic ?? d.best) || 0,
             rhythm: typeof d.rhythm === "object" && d.rhythm
               ? { easy: Number(d.rhythm.easy) || 0, normal: Number(d.rhythm.normal) || 0,
-                  hard: Number(d.rhythm.hard) || 0 }
-              : { easy: 0, normal: Number(d.rhythm) || 0, hard: 0 },
-            difficulty: ["easy","normal","hard"].includes(d.difficulty) ? d.difficulty : "normal",
+                  hard: Number(d.rhythm.hard) || 0, expert: Number(d.rhythm.expert) || 0 }
+              : { easy: 0, normal: Number(d.rhythm) || 0, hard: 0, expert: 0 },
+            difficulty: ["easy","normal","hard","expert"].includes(d.difficulty) ? d.difficulty : "normal",
             song: Number(d.song) || 0 });
           if (yt && yt.game && yt.game.loadData) {
             try {
@@ -98,7 +99,8 @@ const Platform = (() => {
               rhythm: { easy: localStorage.getItem("starlightCatcherBestRhythmEasy"),
                         normal: localStorage.getItem("starlightCatcherBestRhythmNormal") ??
                                 localStorage.getItem("starlightCatcherBestRhythm"),
-                        hard: localStorage.getItem("starlightCatcherBestRhythmHard") },
+                        hard: localStorage.getItem("starlightCatcherBestRhythmHard"),
+                        expert: localStorage.getItem("starlightCatcherBestRhythmExpert") },
               difficulty: localStorage.getItem("starlightCatcherDifficulty"),
               song: localStorage.getItem("starlightCatcherSong") });
           } catch (e) { return empty; }
@@ -113,7 +115,7 @@ const Platform = (() => {
       } else {
         try {
           localStorage.setItem("starlightCatcherBestClassic", String(bests.classic));
-          for (const d of ["easy","normal","hard"])
+          for (const d of ["easy","normal","hard","expert"])
             localStorage.setItem("starlightCatcherBestRhythm" + d[0].toUpperCase() + d.slice(1),
                                  String(bests.rhythm[d]));
           localStorage.setItem("starlightCatcherDifficulty", bests.difficulty);
@@ -244,7 +246,12 @@ const DIFFS = {
             sixteenth: [0.00, 0.45], sixteenthFrom: 0.55,
             windows: { perfect: 0.045, great: 0.090, good: 0.150 },
             fallBeats: 2.5, catchHalf: 56, magnetRange: 80,  magnetRate: 3.5,
-            pairFrom: 0.25, pairChance: 0.30, meteor: [0.12, 0.22] }
+            pairFrom: 0.25, pairChance: 0.30, meteor: [0.12, 0.22] },
+  expert: { label: "EXPERT", step: 0.25, onBeat: [0.95, 1.00], offBeat: [0.65, 0.90], offBeatFrom: 0,
+            sixteenth: [0.15, 0.65], sixteenthFrom: 0.35,
+            windows: { perfect: 0.035, great: 0.075, good: 0.130 },
+            fallBeats: 2,   catchHalf: 48, magnetRange: 0,   magnetRate: 0,
+            pairFrom: 0.15, pairChance: 0.38, meteor: [0.14, 0.26] }
 };
 let selectedSong = 0, difficulty = "normal";
 const songPlayable = sg => !!sg.src;
@@ -386,7 +393,8 @@ const Music = (() => {
     playing: () => timer !== null || songSource !== null,
     /* Current position in beats on the audio clock (freezes when suspended).
        Beat 0 = song excerpt start / synth start. */
-    beatNow() { return (Sound.now() - startTime) / beatLen(); }
+    beatNow() { return (Sound.now() - startTime) / beatLen(); },
+    _setBeatNowForTest(b) { startTime = Sound.now() - b * beatLen(); }
   };
 })();
 
@@ -396,7 +404,7 @@ function sessionSeconds() { return mode === "rhythm" ? Music.sessionSeconds() : 
 const State = { TITLE: 0, PLAYING: 1, PAUSED: 2, OVER: 3, LOADING: 4 };
 let state = State.TITLE;
 let mode = "classic"; /* "classic" | "rhythm" */
-let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0 }, difficulty: "normal", song: 0 };
+let bests = { classic: 0, rhythm: { easy: 0, normal: 0, hard: 0, expert: 0 }, difficulty: "normal", song: 0 };
 let score = 0, combo = 0, bestCombo = 0, caught = 0;
 let timeLeft = GAME_SECONDS, elapsed = 0, spawnTimer = 0, shake = 0, flash = 0;
 let lastWholeSecond = GAME_SECONDS;
@@ -405,6 +413,7 @@ let fever = false;
 let chart = [], chartIdx = 0;
 let judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
 let lastJudgment = null; /* { text, color, age } */
+let shareFeedback = "", shareFeedbackUntil = 0;
 const lantern = { x: 0.5, tx: 0.5, tilt: 0, glow: 0 };
 const keys = { left: false, right: false };
 let pointerActive = false;
@@ -524,14 +533,20 @@ function buildChart(diffKey, bpm, seconds) {
     let x = 0.08 + Math.random() * 0.84;
     x = Math.max(prevX - maxJump, Math.min(prevX + maxJump, x));
     x = Math.max(0.06, Math.min(0.94, x));
+    const prevXBefore = prevX, prevBeatBefore = prevBeat;
     notes.push({ type, x, targetBeat: beat });
     if (type !== "meteor") { prevX = x; prevBeat = beat; }
-    /* Occasional simultaneous pair, close enough for one lantern. */
+    /* Occasional simultaneous pair, close enough for one lantern.
+       The pair midpoint must also be reachable from the previous note. */
     if (type === "star" && onBeat && t > diff.pairFrom && Math.random() < diff.pairChance) {
       const dir = x < 0.5 ? 1 : -1;
       const x2 = Math.max(0.06, Math.min(0.94, x + dir * (0.06 + Math.random() * 0.04)));
-      notes.push({ type: "star", x: x2, targetBeat: beat });
-      prevX = (x + x2) / 2; prevBeat = beat;
+      const mid = (x + x2) / 2;
+      if (Math.abs(mid - prevXBefore) <=
+          maxJumpFor((beat - prevBeatBefore) * beatSec, diff.windows.good)) {
+        notes.push({ type: "star", x: x2, targetBeat: beat });
+        prevX = mid; prevBeat = beat;
+      }
     }
   }
   return notes.sort((a, b) => a.targetBeat - b.targetBeat);
@@ -649,6 +664,120 @@ function judgeKind(errSec) {
   const a = Math.abs(errSec), w = diffParams().windows;
   return a <= w.perfect ? "PERFECT" : a <= w.great ? "GREAT" : "GOOD";
 }
+/* Tap catch: positioning alone never catches in rhythm mode. A tap
+   (touch / click / Space) catches every star sharing the closest
+   in-window target beat (so a simultaneous pair is one tap) provided
+   each is within catch radius of the lantern. Judged at press time
+   for low latency. Empty tap: small pulse, no penalty. */
+function tapCatchAt(beat) {
+  if (state !== State.PLAYING || mode !== "rhythm") return 0;
+  const diff = diffParams(), judgeWindow = diff.windows.good;
+  const catchHalf = diff.catchHalf * unit, lx = lantern.x * W, catchY = H * CATCH_Y_FRAC;
+  const cands = [];
+  for (const it of items) {
+    if (it.done || it.type === "meteor") continue;
+    const err = (beat - it.targetBeat) * Music.BEAT;
+    if (Math.abs(err) <= judgeWindow && Math.abs(it.x * W - lx) < catchHalf)
+      cands.push({ it, err });
+  }
+  if (!cands.length) {
+    flares.push({ x: lx, y: catchY, age: 0, small: true });
+    lantern.glow = Math.max(lantern.glow, 0.35);
+    return 0;
+  }
+  cands.sort((a, b) => Math.abs(a.err) - Math.abs(b.err));
+  const targetBeat = cands[0].it.targetBeat;
+  let n = 0;
+  for (const c of cands) {
+    if (c.it.targetBeat !== targetBeat) continue;
+    c.it.done = true;
+    catchStar(c.it, c.it.x * W, catchY, judgeKind(c.err));
+    n++;
+  }
+  items = items.filter(it => !it.done);
+  return n;
+}
+function tapCatch() { return tapCatchAt(Music.beatNow()); }
+function accuracy() {
+  const total = judgments.PERFECT + judgments.GREAT + judgments.GOOD + judgments.MISS;
+  if (!total) return 0;
+  return (judgments.PERFECT + judgments.GREAT * 0.7 + judgments.GOOD * 0.4) / total;
+}
+function gradeFor(acc) {
+  return acc >= 0.95 ? "S" : acc >= 0.85 ? "A" : acc >= 0.70 ? "B" : acc >= 0.50 ? "C" : "D";
+}
+function gameURL() {
+  return (typeof location !== "undefined" && /^https?:/.test(location.href))
+    ? location.href.split("#")[0] : "https://jwbaba-ai.github.io/starlight-catcher/";
+}
+function shareText() {
+  const lines = ["⭐ Starlight Catcher — " + score + " pts"];
+  if (mode === "rhythm")
+    lines.push("♪ " + SONGS[selectedSong].title + " — YUSIMHI · " + DIFFS[difficulty].label +
+               " · Grade " + gradeFor(accuracy()) +
+               " (" + Math.round(accuracy() * 100) + "%)");
+  else lines.push("Classic mode");
+  lines.push("Max combo " + bestCombo + " · Stars " + caught);
+  lines.push(gameURL());
+  return lines.join("\n");
+}
+function drawShareCard() {
+  const c = document.createElement("canvas"); c.width = 1200; c.height = 630;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 0, 630);
+  grad.addColorStop(0, "#0b1026"); grad.addColorStop(1, "#2c2a5e");
+  g.fillStyle = grad; g.fillRect(0, 0, 1200, 630);
+  g.textAlign = "center";
+  g.fillStyle = "#ffffff"; g.font = "900 64px system-ui, sans-serif";
+  g.fillText("STARLIGHT CATCHER", 600, 130);
+  g.fillStyle = "#ffd76a"; g.font = "900 150px system-ui, sans-serif";
+  g.fillText(String(score), 600, 320);
+  g.fillStyle = "#ffe9a3"; g.font = "700 40px system-ui, sans-serif";
+  g.fillText(mode === "rhythm"
+    ? "♪ " + SONGS[selectedSong].title + " · " + DIFFS[difficulty].label +
+      " · Grade " + gradeFor(accuracy())
+    : "Classic mode", 600, 420);
+  g.fillStyle = "rgba(255,255,255,.85)"; g.font = "600 36px system-ui, sans-serif";
+  g.fillText("Max combo " + bestCombo + " · Stars " + caught, 600, 490);
+  g.fillStyle = "rgba(255,255,255,.55)"; g.font = "600 30px system-ui, sans-serif";
+  g.fillText(gameURL(), 600, 565);
+  return c;
+}
+async function shareScore() {
+  const text = shareText();
+  const done = msg => { shareFeedback = msg; shareFeedbackUntil = performance.now() + 2500; };
+  try {
+    /* Prefer sharing the card image where the platform supports files. */
+    if (navigator.canShare && navigator.share) {
+      const blob = await new Promise(r => drawShareCard().toBlob(r, "image/png"));
+      if (blob) {
+        const file = new File([blob], "starlight-catcher-score.png", { type: "image/png" });
+        if (navigator.canShare({ files: [file] })) {
+          await navigator.share({ title: "Starlight Catcher", text, files: [file] });
+          done("Shared!"); return;
+        }
+      }
+    }
+    if (navigator.share) {
+      await navigator.share({ title: "Starlight Catcher", text, url: gameURL() });
+      done("Shared!"); return;
+    }
+    throw new Error("no share");
+  } catch (e) {
+    if (e && e.name === "AbortError") return; /* user dismissed the sheet */
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText)
+        await navigator.clipboard.writeText(text);
+      else {
+        const ta = document.createElement("textarea");
+        ta.value = text; ta.style.position = "fixed"; ta.style.opacity = "0";
+        document.body.appendChild(ta); ta.select();
+        document.execCommand("copy"); ta.remove();
+      }
+      done("Copied!");
+    } catch (e2) { done("Copy failed"); }
+  }
+}
 function updateRhythm(dt) {
   const beat = Music.beatNow();
   elapsed = Math.max(0, beat * Music.BEAT);
@@ -682,11 +811,7 @@ function updateRhythm(dt) {
             (it.prevErr < 0 && err >= 0 || !it.alignedPrev)) {
           it.done = true; hitMeteor(ix, catchY);
         } else if (err > judgeWindow) it.done = true; /* dodged */
-      } else if (aligned && it.prevErr < 0 && err >= 0) {
-        it.done = true; catchStar(it, ix, catchY, "PERFECT"); /* in place on the beat */
-      } else if (aligned && !it.alignedPrev && Math.abs(err) <= judgeWindow) {
-        it.done = true; catchStar(it, ix, iy, judgeKind(err)); /* slid in off-beat */
-      } else if (err > judgeWindow) {
+      } else if (err > judgeWindow) { /* uncaught by tap = MISS */
         it.done = true; missStar(ix, true);
       }
     }
@@ -840,7 +965,7 @@ function pillButton(label, cx, cy, w, h, now, pulse) {
   ctx.restore();
   return { x: cx - w / 2, y: cy - h / 2, w, h };
 }
-let classicButton = null, rhythmButton = null, againButton = null, menuButton = null;
+let classicButton = null, rhythmButton = null, againButton = null, menuButton = null, shareButton = null;
 let diffButtons = {}, songRows = [];
 function smallPill(label, cx, cy, w, h, selected, dim) {
   ctx.save();
@@ -880,9 +1005,9 @@ function draw(now) {
   for (const f of flares) { /* PERFECT flare: ring expands on the beat */
     const k = f.age / 0.45;
     ctx.save();
-    ctx.globalAlpha = 0.85 * (1 - k);
+    ctx.globalAlpha = (f.small ? 0.4 : 0.85) * (1 - k);
     ctx.strokeStyle = "#ffe9a3"; ctx.lineWidth = (5 - 3.5 * k) * unit;
-    ctx.beginPath(); ctx.arc(f.x, f.y, (30 + k * 130) * unit, 0, Math.PI * 2); ctx.stroke();
+    ctx.beginPath(); ctx.arc(f.x, f.y, (f.small ? 22 + k * 46 : 30 + k * 130) * unit, 0, Math.PI * 2); ctx.stroke();
     ctx.restore();
   }
   for (const p of particles) {
@@ -908,7 +1033,7 @@ function draw(now) {
   } else if (state === State.TITLE) {
     drawStarShape(cx, H * 0.065, 24 * unit, Math.sin(now / 600) * 0.3, "#ffd76a", "#ffb52e");
     text("STARLIGHT CATCHER", cx, H * 0.135, 42, "#ffffff", 900);
-    text("Move the lantern. Catch stars. Dodge meteors.", cx, H * 0.185, 18, "rgba(255,255,255,.88)", 600);
+    text("Move the lantern. Tap on the beat to catch. Dodge meteors.", cx, H * 0.185, 18, "rgba(255,255,255,.88)", 600);
     text("Classic best  " + bests.classic + "   ·   Rhythm best (" + DIFFS[difficulty].label + ")  " +
          bests.rhythm[difficulty], cx, H * 0.222, 16, "#ffe9a3", 700);
     const bw2 = Math.min(215 * unit, W * 0.42), gap = 14 * unit;
@@ -917,9 +1042,9 @@ function draw(now) {
     /* Difficulty select (rhythm) */
     text("DIFFICULTY", cx, H * 0.365, 14, "rgba(255,255,255,.55)", 800);
     diffButtons = {};
-    ["easy", "normal", "hard"].forEach((d, i) => {
-      diffButtons[d] = smallPill(DIFFS[d].label, cx + (i - 1) * 118 * unit, H * 0.405,
-                                 108 * unit, 36 * unit, difficulty === d, false);
+    ["easy", "normal", "hard", "expert"].forEach((d, i) => {
+      diffButtons[d] = smallPill(DIFFS[d].label, cx + (i - 1.5) * 112 * unit, H * 0.405,
+                                 104 * unit, 36 * unit, difficulty === d, false);
     });
     /* Song select: data-driven from SONGS; locked until src/chart added. */
     text("YUSIMHI SONGS", cx, H * 0.455, 14, "rgba(255,255,255,.55)", 800);
@@ -948,7 +1073,7 @@ function draw(now) {
       ry += rowH + 5 * unit;
       return rect;
     });
-    text("Pick difficulty + song, then tap RHYTHM · Drag / mouse / arrow keys",
+    text("RHYTHM: drag to move, tap / click / Space on the beat to catch",
          cx, Math.min(H - 18 * unit, ry + 12 * unit), 15, "rgba(255,255,255,.5)", 600);
   } else if (state === State.PLAYING || state === State.PAUSED) {
     text(String(score), cx, 52 * unit, 46, "#ffffff", 900);
@@ -983,6 +1108,13 @@ function draw(now) {
     if (mode === "rhythm" && Music.usingSong())
       text(Music.songTitle, cx, H * 0.22 + 66 * unit, 16, "#ffe9a3", 700);
     text(String(score), cx, H * 0.36, 76, "#ffd76a", 900);
+    if (mode === "rhythm") {
+      const gr = gradeFor(accuracy());
+      text(gr, cx + 150 * unit, H * 0.36, 64,
+           gr === "S" ? "#ffe9a3" : gr === "A" ? "#9be7ff" : "#ffffff", 900);
+      text(Math.round(accuracy() * 100) + "%", cx + 150 * unit, H * 0.36 + 46 * unit, 16,
+           "rgba(255,255,255,.7)", 700);
+    }
     if (score >= best() && score > 0) text("NEW BEST!", cx, H * 0.36 + 58 * unit, 24, "#ffe9a3", 900);
     else text("Best  " + best(), cx, H * 0.36 + 58 * unit, 21, "rgba(255,255,255,.8)", 700);
     text("Stars caught  " + caught + "    ·    Best combo  " + bestCombo,
@@ -991,9 +1123,12 @@ function draw(now) {
       text("PERFECT " + judgments.PERFECT + "  ·  GREAT " + judgments.GREAT +
            "  ·  GOOD " + judgments.GOOD + "  ·  MISS " + judgments.MISS,
            cx, H * 0.52 + 32 * unit, 17, "#9be7ff", 700);
-    againButton = pillButton("PLAY AGAIN", cx, H * 0.66, 250 * unit, 60 * unit, now, true);
-    menuButton = { x: cx - 90 * unit, y: H * 0.66 + 44 * unit, w: 180 * unit, h: 40 * unit };
-    text("MENU", cx, H * 0.66 + 64 * unit, 19, "rgba(255,255,255,.8)", 800);
+    againButton = pillButton("PLAY AGAIN", cx, H * 0.645, 250 * unit, 60 * unit, now, true);
+    shareButton = smallPill("SHARE SCORE", cx, H * 0.645 + 58 * unit, 190 * unit, 42 * unit, false, false);
+    if (shareFeedback && performance.now() < shareFeedbackUntil)
+      text(shareFeedback, cx, H * 0.645 + 98 * unit, 17, "#9be7ff", 800);
+    menuButton = { x: cx - 90 * unit, y: H * 0.645 + 112 * unit, w: 180 * unit, h: 40 * unit };
+    text("MENU", cx, H * 0.645 + 132 * unit, 19, "rgba(255,255,255,.8)", 800);
   }
 }
 
@@ -1009,7 +1144,7 @@ function press(x, y) {
     else if (hitButton(rhythmButton, x, y)) {
       if (songPlayable(SONGS[selectedSong])) { mode = "rhythm"; startGame("rhythm"); }
     } else {
-      for (const d of ["easy", "normal", "hard"])
+      for (const d of ["easy", "normal", "hard", "expert"])
         if (hitButton(diffButtons[d], x, y)) {
           difficulty = d; mode = "rhythm"; Sound.click(); persistPrefs(); return;
         }
@@ -1023,16 +1158,27 @@ function press(x, y) {
     }
   } else if (state === State.OVER) {
     if (hitButton(againButton, x, y)) startGame(mode);
+    else if (hitButton(shareButton, x, y)) shareScore();
     else if (hitButton(menuButton, x, y)) toTitle();
   } else if (state === State.PAUSED) { resumeGame(); }
   else pointerToLantern(x);
 }
-canvas.addEventListener("pointerdown", e => { pointerActive = true; press(e.clientX, e.clientY); });
+let pressInfo = null; /* { x, y, t, dragging } — tap judged at press time */
+canvas.addEventListener("pointerdown", e => {
+  pointerActive = true;
+  pressInfo = { x: e.clientX, y: e.clientY, t: performance.now(), dragging: false };
+  if (state === State.PLAYING && mode === "rhythm") {
+    Sound.unlock();
+    tapCatch(); /* judged now, not on release, for low latency */
+  } else press(e.clientX, e.clientY);
+});
 canvas.addEventListener("pointermove", e => {
+  if (pressInfo && Math.hypot(e.clientX - pressInfo.x, e.clientY - pressInfo.y) > 12)
+    pressInfo.dragging = true; /* a drag moves the lantern; the press already tapped */
   if (state === State.PLAYING && (pointerActive || e.pointerType === "mouse"))
     pointerToLantern(e.clientX);
 });
-window.addEventListener("pointerup", () => { pointerActive = false; });
+window.addEventListener("pointerup", () => { pointerActive = false; pressInfo = null; });
 window.addEventListener("pointercancel", () => { pointerActive = false; });
 window.addEventListener("keydown", e => {
   if (e.key === "ArrowLeft" || e.key === "a" || e.key === "A") { keys.left = true; e.preventDefault(); }
@@ -1041,9 +1187,13 @@ window.addEventListener("keydown", e => {
     e.preventDefault();
     if (state === State.TITLE || state === State.OVER) startGame(mode);
     else if (state === State.PAUSED) resumeGame();
+    else if (state === State.PLAYING && mode === "rhythm" && e.key === " ") {
+      if (!e.repeat) tapCatch();
+    }
     else if (state === State.PLAYING) pauseGame();
   } else if (e.key === "1" && state === State.TITLE) startGame("classic");
   else if (e.key === "2" && state === State.TITLE) startGame("rhythm");
+  else if ((e.key === "p" || e.key === "P") && state === State.PLAYING) pauseGame();
   else if (e.key === "Escape" && state !== State.TITLE) toTitle();
   else if (e.key === "m" || e.key === "M") {
     Sound.setMuted(!Sound.isMuted()); refreshMuteBtn();
@@ -1092,7 +1242,15 @@ Platform.loadBests().then(v => {
   if (SONGS[v.song] && songPlayable(SONGS[v.song])) selectedSong = v.song;
   Music.setSong(SONGS[selectedSong]);
 });
-window.__starlightTest = { buildChart, maxJumpFor, SONGS, DIFFS, LANTERN_MAX_SPEED };
+window.__starlightTest = { buildChart, maxJumpFor, SONGS, DIFFS, LANTERN_MAX_SPEED,
+  tapCatchAt, Music, judgeKind, gradeFor, accuracy, shareText, updateRhythm,
+  _setupRhythm(diff, testItems, lanternX) {
+    mode = "rhythm"; difficulty = diff; state = State.PLAYING;
+    items = testItems; lantern.x = lanternX; lantern.tx = lanternX;
+    combo = 0; score = 0; caught = 0; fever = false;
+    judgments = { PERFECT: 0, GREAT: 0, GOOD: 0, MISS: 0 };
+  },
+  _state: () => ({ score, combo, caught, judgments: { ...judgments }, items: items.length }) };
 requestAnimationFrame(frame);
 </script>
 </body>
