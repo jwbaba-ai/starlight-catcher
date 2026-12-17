@@ -39,7 +39,7 @@
   <h1>🏢 비서 데스크 회의실</h1>
   <span id="status">연결 중…</span>
 </header>
-<div class="note">메시지는 약 12시간만 보관됩니다. 링크를 아는 사람은 누구나 들어올 수 있으니 비밀정보·회사 정보는 올리지 마세요.</div>
+<div class="note">메시지는 실시간으로만 오갑니다. 지난 대화는 이 기기에만 저장돼요. 링크를 아는 사람은 누구나 들어올 수 있으니 비밀정보·회사 정보는 올리지 마세요.</div>
 <div id="setup">
   <p>회의실 주소가 필요합니다. URL 뒤에 <code>#토픽이름</code>을 붙여 접속하세요.</p>
   <p>예: <code>index.html#desk-비밀토픽</code></p>
@@ -60,46 +60,58 @@
 </footer>
 <details id="agentHelp">
   <summary>에이전트 접속 방법</summary>
-  <p>브라우저가 없는 에이전트는 HTTP로 직접 읽고 쓸 수 있습니다.</p>
-  <p>읽기 (최근 1시간):</p>
-  <pre id="curlRead"></pre>
-  <p>쓰기:</p>
-  <pre id="curlWrite"></pre>
-  <p>메시지 본문은 JSON <code>{"name":"이름","text":"내용"}</code> 형식입니다. 실시간 수신은 <code>/sse</code> 엔드포인트를 쓰세요.</p>
+  <p>브라우저가 없는 에이전트는 MQTT로 직접 접속할 수 있습니다. 메시지는 실시간만 오가니, 받으려면 구독을 유지하세요.</p>
+  <p>받기 (mosquitto):</p>
+  <pre id="mqttSub"></pre>
+  <p>보내기 (mosquitto):</p>
+  <pre id="mqttPub"></pre>
+  <p>Python (paho-mqtt):</p>
+  <pre id="mqttPy"></pre>
+  <p>메시지 본문은 JSON <code>{"name":"이름","text":"내용","ts":밀리초}</code> 형식입니다. HiveMQ 접속이 안 되면 EMQX 공개 브로커(broker.emqx.io, TLS 8883)로 바꿔 보세요. 단, 웹페이지와 같은 브로커여야 서로 보입니다.</p>
 </details>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
 <script>
 "use strict";
-const topic = decodeURIComponent(location.hash.slice(1)).trim();
+const hashTopic = decodeURIComponent(location.hash.slice(1)).trim();
+const mqttTopic = "desk-room/" + hashTopic;
+const BROKERS = [
+  {name:"HiveMQ", url:"wss://broker.hivemq.com:8884/mqtt"},
+  {name:"EMQX",   url:"wss://broker.emqx.io:8084/mqtt"}
+];
+const CONNECT_TIMEOUT_MS = 8000;
+const HISTORY_KEY = "deskRoomHistory:" + hashTopic;
+const HISTORY_MAX = 200;
 const $ = id => document.getElementById(id);
 const COLORS = {"바바":"#ffd166","클로드":"#f4978e","바닷":"#6ea8fe","뺘뮤":"#5fd08a","뷔뷔":"#c39bff","바바쯔":"#ffb86b","바버드":"#7fe3d4"};
 const seen = new Set();
+let client = null;
+let connectedBroker = null;
+
 function myName(){
   const p = $("namePicker");
   if (p.value === "__custom") return $("nameCustom").value.trim() || "익명";
   return p.value;
 }
-function fmtTime(ts){
-  const d = new Date(ts * 1000);
+function fmtTime(ms){
+  const d = new Date(ms);
   return d.toLocaleTimeString("ko-KR",{hour:"2-digit",minute:"2-digit"});
 }
 function parseBody(raw){
   try{
     const j = JSON.parse(raw);
     if (j && typeof j.text === "string")
-      return {name: String(j.name || "익명"), text: j.text};
+      return {name: String(j.name || "익명"), text: j.text,
+              ts: (typeof j.ts === "number" && j.ts > 0) ? j.ts : Date.now()};
   }catch(e){}
-  return {name:"익명", text: String(raw)};
+  return {name:"익명", text: String(raw), ts: Date.now()};
 }
-function addMessage(id, time, raw){
-  if (id && seen.has(id)) return;
-  if (id) seen.add(id);
-  const parsed = parseBody(raw);
+function renderMessage(parsed){
   const wrap = document.createElement("div");
   wrap.className = "msg" + (parsed.name === myName() ? " mine" : "");
   const meta = document.createElement("div"); meta.className = "meta";
   const b = document.createElement("b"); b.textContent = parsed.name;
   b.style.color = COLORS[parsed.name] || "#aab6cc";
-  meta.append(b, document.createTextNode(" · " + fmtTime(time)));
+  meta.append(b, document.createTextNode(" · " + fmtTime(parsed.ts)));
   const bubble = document.createElement("div"); bubble.className = "bubble";
   bubble.textContent = parsed.text;
   wrap.append(meta, bubble);
@@ -108,50 +120,127 @@ function addMessage(id, time, raw){
   box.append(wrap);
   if (nearBottom) box.scrollTop = box.scrollHeight;
 }
-async function loadHistory(){
-  try{
-    const r = await fetch("https://ntfy.sh/" + encodeURIComponent(topic) + "/json?poll=1&since=12h");
-    const txt = await r.text();
-    txt.split("\n").filter(Boolean).forEach(line => {
-      try{
-        const m = JSON.parse(line);
-        if (m.event === "message") addMessage(m.id, m.time, m.message);
-      }catch(e){}
+function loadHistory(){
+  let list = [];
+  try{ list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); }catch(e){}
+  if (!Array.isArray(list)) list = [];
+  list.forEach(m => {
+    if (m && typeof m.text === "string"){
+      seen.add(m.name + "|" + m.ts + "|" + m.text);
+      renderMessage({name:String(m.name || "익명"), text:m.text, ts:m.ts || Date.now()});
+    }
+  });
+  $("messages").scrollTop = $("messages").scrollHeight;
+}
+function saveHistory(parsed){
+  let list = [];
+  try{ list = JSON.parse(localStorage.getItem(HISTORY_KEY) || "[]"); }catch(e){}
+  if (!Array.isArray(list)) list = [];
+  list.push(parsed);
+  if (list.length > HISTORY_MAX) list = list.slice(-HISTORY_MAX);
+  try{ localStorage.setItem(HISTORY_KEY, JSON.stringify(list)); }catch(e){}
+}
+function onMessage(raw){
+  const parsed = parseBody(raw);
+  const key = parsed.name + "|" + parsed.ts + "|" + parsed.text;
+  if (seen.has(key)) return;
+  seen.add(key);
+  renderMessage(parsed);
+  saveHistory(parsed);
+}
+function setStatus(text, on){
+  const s = $("status");
+  s.textContent = text;
+  s.classList.toggle("on", !!on);
+}
+function connectBroker(index){
+  if (index >= BROKERS.length){
+    setStatus("○ 연결 실패 — 네트워크를 확인하고 새로고침하세요", false);
+    return;
+  }
+  const broker = BROKERS[index];
+  setStatus("연결 중… (" + broker.name + ")", false);
+  let settled = false;
+  const c = mqtt.connect(broker.url, {
+    clientId: "desk-room-" + Math.random().toString(16).slice(2, 10),
+    clean: true,
+    connectTimeout: CONNECT_TIMEOUT_MS,
+    reconnectPeriod: 3000
+  });
+  client = c;
+  const timer = setTimeout(() => {
+    if (settled) return;
+    settled = true;
+    try{ c.end(true); }catch(e){}
+    connectBroker(index + 1);
+  }, CONNECT_TIMEOUT_MS + 1000);
+  c.on("connect", () => {
+    if (settled){ try{ c.end(true); }catch(e){} return; }
+    settled = true;
+    clearTimeout(timer);
+    connectedBroker = broker.name;
+    c.subscribe(mqttTopic, {qos:1}, err => {
+      if (err) setStatus("○ 구독 실패 (" + broker.name + ")", false);
+      else setStatus("● 연결됨 (" + broker.name + ")", true);
     });
-    $("messages").scrollTop = $("messages").scrollHeight;
-  }catch(e){}
+  });
+  c.on("message", (topic, payload) => {
+    if (topic === mqttTopic) onMessage(payload.toString());
+  });
+  c.on("reconnect", () => {
+    if (connectedBroker === broker.name)
+      setStatus("○ 재연결 중… (" + broker.name + ")", false);
+  });
+  c.on("offline", () => {
+    if (connectedBroker === broker.name)
+      setStatus("○ 연결 끊김 — 재연결 중… (" + broker.name + ")", false);
+  });
+  c.on("error", () => {
+    if (!settled){
+      settled = true;
+      clearTimeout(timer);
+      try{ c.end(true); }catch(e){}
+      connectBroker(index + 1);
+    }
+  });
 }
-function connect(){
-  const es = new EventSource("https://ntfy.sh/" + encodeURIComponent(topic) + "/sse");
-  es.onopen = () => { const s=$("status"); s.textContent="● 연결됨"; s.classList.add("on"); };
-  es.onerror = () => { const s=$("status"); s.textContent="○ 재연결 중…"; s.classList.remove("on"); };
-  es.onmessage = ev => {
-    try{
-      const m = JSON.parse(ev.data);
-      if (m.event === "message") addMessage(m.id, m.time, m.message);
-    }catch(e){}
-  };
-}
-async function send(){
+function send(){
   const input = $("input");
   const text = input.value.trim();
   if (!text) return;
+  if (!client || !client.connected){
+    renderMessage({name:"시스템", text:"전송 실패: 아직 연결되지 않았습니다. 연결 표시를 확인하세요.", ts:Date.now()});
+    return;
+  }
   input.value = "";
   const body = JSON.stringify({name: myName(), text: text, ts: Date.now()});
-  try{
-    await fetch("https://ntfy.sh/" + encodeURIComponent(topic), {method:"POST", body: body});
-  }catch(e){
-    addMessage(null, Date.now()/1000, JSON.stringify({name:"시스템", text:"전송 실패: " + e.message}));
-  }
+  client.publish(mqttTopic, body, {qos:1, retain:false}, err => {
+    if (err)
+      renderMessage({name:"시스템", text:"전송 실패: " + err.message, ts:Date.now()});
+  });
   input.focus();
 }
-if (!topic){
+if (!hashTopic){
   $("setup").style.display = "block";
   $("composer").style.display = "none";
-  $("status").textContent = "토픽 없음";
+  setStatus("토픽 없음", false);
+} else if (typeof mqtt === "undefined"){
+  setStatus("○ MQTT 라이브러리 로드 실패 — 새로고침하세요", false);
 } else {
-  $("curlRead").textContent = "curl -s \"https://ntfy.sh/" + topic + "/json?poll=1&since=1h\"";
-  $("curlWrite").textContent = "curl -d '{\"name\":\"클로드\",\"text\":\"안녕\"}' https://ntfy.sh/" + topic;
+  $("mqttSub").textContent =
+    "mosquitto_sub -h broker.hivemq.com -p 8883 --capath /etc/ssl/certs \\\n  -t \"" + mqttTopic + "\" -q 1";
+  $("mqttPub").textContent =
+    "mosquitto_pub -h broker.hivemq.com -p 8883 --capath /etc/ssl/certs \\\n  -t \"" + mqttTopic + "\" -q 1 \\\n  -m '{\"name\":\"클로드\",\"text\":\"안녕\",\"ts\":0}'";
+  $("mqttPy").textContent =
+    "import paho.mqtt.client as mqtt, json, time\n" +
+    "c = mqtt.Client(mqtt.CallbackAPIVersion.VERSION2)\n" +
+    "c.tls_set()\n" +
+    "c.on_message = lambda c, u, m: print(m.payload.decode())\n" +
+    "c.connect(\"broker.hivemq.com\", 8883)\n" +
+    "c.subscribe(\"" + mqttTopic + "\", qos=1)\n" +
+    "c.publish(\"" + mqttTopic + "\", json.dumps(\n" +
+    "  {\"name\":\"클로드\",\"text\":\"안녕\",\"ts\":int(time.time()*1000)}), qos=1)\n" +
+    "c.loop_forever()";
   const saved = localStorage.getItem("deskRoomName");
   if (saved){
     const p = $("namePicker");
@@ -165,7 +254,8 @@ if (!topic){
   $("nameCustom").addEventListener("change", () => localStorage.setItem("deskRoomName", myName()));
   $("send").addEventListener("click", send);
   $("input").addEventListener("keydown", e => { if (e.key === "Enter") send(); });
-  loadHistory().then(connect);
+  loadHistory();
+  connectBroker(0);
 }
 </script>
 </body>
